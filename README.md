@@ -1,10 +1,19 @@
-# Mozzi OS
+<h1 align="center">⌂ &nbsp; Mozzi OS</h1>
 
-A mouse-friendly tmux workspace with a Home dashboard, project tabs and a dropdown for everyday terminal actions. Runs locally with Python's standard library and tmux. No accounts or SSH configuration needed.
+<p align="center"><strong>A tmux workspace for Linux, with a Home dashboard and a tab for every project.</strong></p>
 
-## Start
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#open-a-project">Project tabs</a> ·
+  <a href="#menu-shortcuts">Shortcuts</a> ·
+  <a href="#leave-and-return">Session controls</a>
+</p>
 
-Use a UTF-8 terminal on Linux with Python 3.9+ and tmux 3.5a or newer.
+![Empty Home dashboard in dark mode with two shells and a system monitor](docs/home.png)
+
+## Quick start
+
+Use a UTF-8 terminal with **Python 3.9+** and **tmux 3.5a or newer**. Python’s standard library is enough.
 
 ```sh
 git clone https://github.com/voydrealm/mozzi-os.git
@@ -12,31 +21,41 @@ cd mozzi-os
 ./mozzi
 ```
 
-The launcher creates a dedicated tmux server on the `mozzi-os` socket using the included `mozzi.conf`. It leaves your ordinary tmux server and configuration alone. Keep the checkout in place while the workspace runs.
+Mozzi OS runs on its own `mozzi-os` tmux socket using the included `mozzi.conf`. Your usual tmux server and configuration stay untouched. Keep the checkout in place while the workspace runs.
 
-Home opens in your current directory. At 100 columns and 22 rows or larger it includes a live system load and disk panel. The lower shell appears at 16 rows or more. These choices are made on first launch.
+Home opens in the directory where you launch Mozzi OS. On first launch, a terminal at least 16 rows tall gets a lower shell. At 100 columns by 22 rows or larger, Home also shows system load and free disk space.
 
-## Work in tabs
+## Open a project
 
-Click **+ Workspace** to open a pair of shells in the focused pane's directory. Click a tab to switch. Press **Ctrl-b** then **,** to rename the current project. Keep Home at window zero.
+Click **+ Workspace** to open two shells in the focused pane’s directory. Try running a development server in one and tests in the other.
 
-Click **MOZZI OS** or press **F6** and select an action with the mouse, arrows or a shortcut.
+![An empty project tab in light mode with two stacked shells](docs/project-light.png)
+
+Click a tab to switch projects. Press **Ctrl-b** then **,** to rename the current project. Keep Home at window 0.
+
+## Menu shortcuts
+
+Click **MOZZI OS** or press **F6**. Choose an action with the mouse, use the arrow keys and **Enter**, or press a shortcut while the menu is open.
+
+![Home with the F6 menu open](docs/home-dark.png)
 
 | Key | Action |
 | --- | --- |
-| h | Return Home |
-| n | Create a project |
-| v / r | Split below / right |
-| s | Save the focused pane's scrollback to a new file in `~/Documents/tmux` |
-| t | Switch between light and dark across tabs |
-| Esc | Dismiss the menu |
+| `h` | Return to Home |
+| `n` | Open a new workspace |
+| `v` / `r` | Split below / to the right |
+| `s` | Save the focused pane’s scrollback to a new file in `~/Documents/tmux/` |
+| `t` | Toggle light and dark themes across all tabs |
+| `Esc` | Close the menu |
 
-Saved transcripts may contain sensitive terminal output. Review them before sharing.
+Review transcripts before sharing. They may contain sensitive terminal output.
 
-**Ctrl-b** then **d** detaches and leaves your programs running. Run `./mozzi` again to reattach. Use `exit` to finish an individual shell. To end the entire workspace, first save your work and stop your jobs, then run `tmux -L mozzi-os kill-server`. That command ends every process attached to this server.
+## Leave and return
+
+- **Detach** with **Ctrl-b** then **d**. Your programs keep running. Run `./mozzi` again to reattach.
+- **Close one shell** by typing `exit`.
+- **Stop the entire workspace** with `tmux -L mozzi-os kill-server`. Save your work and stop your jobs first. This closes every tab and pane on the Mozzi OS server.
 
 ## Test
 
-Run `./tests/smoke.sh` to create a temporary Home, open a project, toggle themes, save a transcript and check reattachment. The test uses a temporary home directory and socket directory and cleans them up on exit.
-
-This portable edition focuses on local shells and the workspace UI. Device connections, account dashboards and agent orchestration are outside its scope.
+Run `./tests/smoke.sh` to check Home, project creation, theme switching, transcript saving, and reattachment. The test uses temporary home and socket directories and removes them on exit.
