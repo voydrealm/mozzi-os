@@ -3,13 +3,38 @@
 <p align="center"><strong>A tmux workspace for Linux, with a Home dashboard and a tab for every project.</strong></p>
 
 <p align="center">
+  <a href="#pi-workspace">Pi workspace</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#open-a-project">Project tabs</a> ·
   <a href="#menu-shortcuts">Shortcuts</a> ·
   <a href="#leave-and-return">Session controls</a>
 </p>
 
-![Empty Home dashboard in dark mode with two shells and a system monitor](docs/home.png)
+## Pi workspace
+
+[![Full Mozzi OS dashboard with a vertical chat sidebar, central workspace, preview and upload panes, two bottom terminals and a right status column](docs/pi-home.png)](docs/pi-home.png)
+
+*Full Raspberry Pi setup with demo data. Click the screenshot to see all 15 panes at full size.*
+
+| Area | What’s on screen |
+| --- | --- |
+| Left sidebar | Workspace controls and a vertical chat list |
+| Center | Agent tabs above the main workspace |
+| Beside the workspace | A tabbed shell, image preview and upload area |
+| Bottom row | Two side-by-side terminals |
+| Right sidebar | System resources, Claude and Codex usage, network status and tasks |
+
+### Pane controls
+
+The Pi edition’s **F6** menu lets you add a shell, file explorer, image preview or upload pane to either row.
+
+[![Pi workspace with the F6 pane picker open for the top and bottom rows](docs/pi-menu.png)](docs/pi-menu.png)
+
+Both screenshots use local shells in place of remote devices and placeholders for the right-hand status panels. No accounts are connected.
+
+## Portable edition
+
+The public launcher opens a smaller layout with local shells, a system monitor and project tabs. The Pi sidebars and pane picker shown above are not included.
 
 ## Quick start
 
@@ -24,6 +49,8 @@ cd mozzi-os
 Mozzi OS runs on its own `mozzi-os` tmux socket using the included `mozzi.conf`. Your usual tmux server and configuration stay untouched. Keep the checkout in place while the workspace runs.
 
 Home opens in the directory where you launch Mozzi OS. On first launch, a terminal at least 16 rows tall gets a lower shell. At 100 columns by 22 rows or larger, Home also shows system load and free disk space.
+
+![Empty Home dashboard in dark mode with two shells and a system monitor](docs/home.png)
 
 ## Open a project
 
