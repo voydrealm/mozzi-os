@@ -310,6 +310,23 @@ class Panel:
         if len(todo)>count:
             self.line('More  ›',lambda:setattr(self,'offset',(self.offset+count)%len(todo)))
 
+    def card(self):
+        from integrations import content
+        if time.monotonic() >= self.refresh_at:
+            try:
+                self.data = content(self.role, self.win)
+            except (ValueError, TypeError, KeyError, AttributeError, OSError, subprocess.SubprocessError):
+                self.data = ['Unavailable · retrying']
+            self.refresh_at = time.monotonic() + (5 if self.role == 'git' else 15)
+        count = max(1, self.h-1)
+        self.pos = max(0, min(self.pos, len(self.data)-count))
+        for n, line in enumerate(self.data[self.pos:self.pos+count]):
+            self.line(line, style='accent' if n == 0 else 'plain')
+        if self.h > 1:
+            self.line('↑↓ Scroll · r Refresh · q Close' if len(self.data)>count else
+                      'r Refresh · q Close', style='muted')
+        self.keys['r'] = lambda: setattr(self, 'refresh_at', 0)
+
     def media(self):
         if self.role == 'upload':
             self.line('↑ Copy to ~/Uploads', lambda:self.prompt('Upload'),'accent')
@@ -395,6 +412,8 @@ class Panel:
                 self.line(self.edit+' › '+self.value+'▏',style='accent')
             elif self.role.endswith('_tabs'):
                 self.tabstrip()
+            elif self.role in ('git','tailscale','claude','codex'):
+                self.card()
             elif self.role in ('preview','upload'):
                 self.media()
             else:
@@ -429,7 +448,7 @@ class Panel:
             self.keys[key]()
         elif key in ('\033[A','\033[B'):
             self.pos+=1 if key.endswith('B') else -1
-        elif key=='q' and self.role in ('files','preview','upload'):
+        elif key=='q' and self.role in ('files','preview','upload','git','tailscale','claude','codex'):
             sys.exit(0)
 
     def run(self):

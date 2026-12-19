@@ -80,6 +80,8 @@ def install():
              ' ' + label + ' #[norange]#{?#{==:#{window_index},0},,'
              '#[range=user|close#{window_id}] × #[norange]}#[default] }'
              '#[nolist range=right bold fg=' + muted + '] + Project #[norange default]'
+             '#[range=user|panels fg=' + accent + ' bold] + Panel #[norange default]'
+             '#[range=user|saveLayout fg=' + muted + '] Save default #[norange default]'
              '#[align=right]#{?#{>=:#{client_width},105},#{T:status-right},}')
     tm('set', '-t', HOME, 'status-format[0]', strip)
 
@@ -97,17 +99,26 @@ def snapshot(pane):
         message = 'Save failed (' + str(error) + ')'
     tm('display-message', '-d', '5000', message)
 
-def starter(upgrade=False):
-    folder = info('=work:', '#{pane_current_path}')
+def starter(upgrade=False, standard=False):
+    from projects import load_default, restore, root_folder
+    template = None if upgrade or standard else load_default()
+    folder = root_folder('=work:')
     window, pane = tm('new-window', '-dP', '-F', '#{window_id} #{pane_id}',
                       '-t', '=work:', '-c', folder, '-n', 'Starter').split()
     try:
         index = info(window, '#{window_index}')
         tm('rename-window', '-t', window, 'Home' if upgrade else 'Project ' + index)
         style(window)
-        layout(window, pane, upgrade)
+        if template:
+            restore(window, pane, folder, template)
+        else:
+            layout(window, pane, upgrade)
     except (OSError, subprocess.CalledProcessError):
         tm('kill-window', '-t', window)
+        if template:
+            starter(standard=True)
+            tm('display-message', 'Saved layout could not fit. Opened a standard project.')
+            return
         raise
     if upgrade:
         tm('swap-window', '-d', '-s', window, '-t', HOME)
@@ -144,7 +155,7 @@ def launch(detached):
     tm('set-environment', '-g', 'MOZZI_LAUNCHER', str(ROOT))
     if info(HOME, '#{@dashboard}') != '1':
         starter(upgrade=True)
-    if info(HOME, '#{@mozzi_defaults}') != '3':
+    if info(HOME, '#{@mozzi_defaults}') != '4':
         apply_settings()
         install()
     if not detached:
@@ -155,6 +166,17 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if args in ([], ['--detached']):
         launch(bool(args))
+    elif args[:1] in (['panels'], ['panel-add'], ['save-default'], ['reset-default']):
+        import projects
+        if args[0] == 'panels':
+            projects.menu(*args[1:])
+        elif args[0] == 'panel-add':
+            projects.add(*args[1:])
+        elif args[0] == 'save-default':
+            projects.save_default(args[1] if len(args)>1 else '=work:')
+        else:
+            projects.DEFAULT.unlink(missing_ok=True)
+            tm('display-message', 'New projects will use the standard layout')
     elif args == ['settings']:
         apply_settings()
         install()

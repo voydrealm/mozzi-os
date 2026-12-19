@@ -198,7 +198,7 @@ def apply_settings():
         window, pane, role = row.split(' ', 2)
         if role in ('main_tabs', 'shell_tabs'):
             pin_strip(window, pane, role[:-5])
-    tm('set', '-t', '=work:', '@mozzi_defaults', '3')
+    tm('set', '-t', '=work:', '@mozzi_defaults', '4')
 
 
 def toggle_chats(window):
