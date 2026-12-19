@@ -12,7 +12,7 @@ import time
 import tty
 import unicodedata
 
-from desk import ROOT, STATE, tm, info, tabs, tab_action, locked
+from desk import BIN, STATE, tm, info, locked
 
 
 def clean(value):
@@ -95,8 +95,6 @@ class Panel:
             return
         if kind == 'Task':
             tasks(value)
-        elif kind == 'Rename':
-            tm('set', '-pt', self.rename, '@name', clean(value)[:24])
         else:
             path = Path(value.strip('"')).expanduser().resolve()
             if kind == 'Upload':
@@ -109,141 +107,12 @@ class Panel:
             raise ValueError('File unavailable')
         tm('set', '-wt', self.win, '@preview', str(path))
 
-    def tabstrip(self):
-        role = self.role[:-5]
-        current, items = tabs(self.win, role)
-        if not current:
-            self.line('Group closed')
-            return
-        def action(verb, target=''):
-            tab_action(self.win, role, verb, target)
-        def close():
-            tm('confirm-before', '-b', '-p', 'Close this tab and stop its jobs? (y/n)',
-               f'run-shell -b "\\"$MOZZI_LAUNCHER\\" tab {self.win} {role} close {current}"')
-        def rename():
-            self.rename = current
-            self.prompt('Rename')
-        text, x = '', 0
-        def chip(label, fn, style='plain'):
-            nonlocal text, x
-            text += self.paint(style) + label
-            for _ in range(sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in label)):
-                x += 1
-                self.buttons[x] = fn
-        names = {}
-        for pane, (n, name, dead, cmd) in items.items():
-            title = name or ('Main' if role == 'main' and n == 1 else 'Shell')
-            dot = '○' if dead else ('●' if cmd in ('bash','zsh','sh','fish','dash') else '◆')
-            names[pane] = ' '+dot+' '+str(n)+' '+clean(title)+' '
-        many = len(names) > 1
-        compact = sum(map(len, names.values()))+8 > self.w
-        ids = list(items)
-        if compact and many:
-            chip(' ‹ ', lambda: action('select', ids[ids.index(current)-1]), 'accent')
-        for p, name in names.items():
-            if compact and p != current:
-                continue
-            selected = p == current
-            chip(fit(name, self.w-13 if compact and many else self.w-4),
-                 lambda p=p: action('select', p), 'active' if selected else 'muted')
-            if selected and many:
-                chip(' × ', close, 'active')
-        if compact and many:
-            chip(' › ', lambda: action('select', ids[(ids.index(current)+1)%len(ids)]), 'accent')
-        chip(' + ', lambda: action('new'), 'accent')
-        self.lines.append(text)
-        self.keys = {'+': lambda: action('new'), 'r': rename}
-
-    def hide(self):
-        tm('set', '-wt', self.win, '@nav_width', str(self.w), ';',
-           'set', '-wt', self.win, '@hide_chats', '1')
-        sys.exit(0)
-
-    def resume(self, chat):
-        _, tool, title, cwd, sid = chat
-        if not shutil.which(tool):
-            self.note = tool.title()+' unavailable'
-            return
-        if not cwd or not Path(cwd).is_dir():
-            self.note = 'Folder unavailable'
-            return
-        tab_action(self.win, 'main', tool, directory=cwd, resume=sid)
-
-    def nav(self):
-        from activity import recent
-        if info(self.win, '#{@hide_chats}') == '1':
-            self.hide()
-        self.line('PROJECTS'+' ‹ Hide'.rjust(max(7,self.w-11)), self.hide, 'accent')
-        self.line('＋ New project', lambda: subprocess.run([ROOT,'new']))
-        windows = tm('list-windows','-t','=work','-F','#{window_id} #{window_index} #{window_name}')
-        entries = windows.splitlines()
-        limit = max(2, self.h//5)
-        if self.offset >= len(entries):
-            self.offset = 0
-        for row in entries[self.offset:self.offset+limit]:
-            win, index, name = row.split(' ',2)
-            self.line(('● ' if win == self.win else '  ')+('Home' if index=='0' else name),
-                      lambda w=win: tm('select-window','-t',w),
-                      'active' if win == self.win else 'plain')
-        if len(entries)>limit:
-            self.line('More  ›', lambda: setattr(self,'offset',0 if self.offset+limit >= len(entries) else self.offset+limit))
-        if self.h >= 20:
-            self.line()
-            self.line('▤ Files',lambda: self.add('files'))
-            self.line('↑ Upload',lambda: self.add('upload'))
-            self.line('▧ Preview',lambda: self.add('preview'))
-            self.line('◐ Switch theme',lambda: subprocess.run([ROOT,'theme']))
-        if time.monotonic() >= self.refresh_at:
-            self.chats = recent()
-            self.refresh_at = time.monotonic()+6
-        self.line()
-        self.line('RECENT CHATS',style='accent')
-        if self.note:
-            self.line(self.note,style='warn')
-        count = max(1,(self.h-len(self.lines)-4)//2)
-        if self.chat_page >= len(self.chats):
-            self.chat_page = 0
-        for chat in self.chats[self.chat_page:self.chat_page+count]:
-            stamp, tool, title, _, _ = chat
-            age = max(0,int(time.time()-stamp))
-            elapsed = 'now' if age<60 else f'{age//60}m' if age<3600 else f'{age//3600}h' if age<86400 else f'{age//86400}d'
-            def choose(chat=chat):
-                self.resume(chat)
-            self.line(title,choose)
-            self.line(f'{tool.title()} · {elapsed}',choose,'muted')
-        if not self.chats:
-            self.line('No local chats',style='muted')
-        if len(self.chats)>count:
-            start = self.chat_page+count
-            self.line('More chats ›' if start<len(self.chats) else '‹ First chats',
-                      lambda:setattr(self,'chat_page',start))
-        self.line()
-        self.line('OPEN TABS',style='accent')
-        for role in ('main','shell'):
-            current, items = tabs(self.win, role)
-            for pane,(n,name,dead,cmd) in items.items():
-                title = name or ('Exited' if dead else cmd)
-                self.line(f'{role.title()} {n} · {title}',
-                          lambda p=pane,r=role: tab_action(self.win,r,'select',p),
-                          'accent' if pane == current else 'plain')
-        if self.h > len(self.lines)+2:
-            self.line()
-            self.line('TRANSCRIPTS',style='accent')
-            files = sorted((Path.home()/'Documents/tmux').glob('workspace-*.txt'),reverse=True)
-            for path in files[:self.h-len(self.lines)]:
-                self.line(path.name[10:25],lambda p=path:self.preview(p))
-            if not files:
-                self.line('F6 · Save transcript',style='muted')
-
     def add(self, role):
-        rows = tm('list-panes','-t',self.win,'-F','#{pane_id} #{@role}').splitlines()
-        for row in rows:
-            if row.endswith(' '+role):
-                tm('select-pane','-t',row.split()[0])
-                return
-        main = next(row.split()[0] for row in rows if row.endswith(' main'))
-        from desk import widget
-        widget(main,'v','40%',role,role.title())
+        from projects import add
+        add(self.win, role)
+
+    def tab(self, slot, action, *args):
+        subprocess.run([BIN/'work-tabs', '--window', self.win, slot, action, *args])
 
     def stats(self):
         self.line('SYSTEM', style='accent')
@@ -272,7 +141,7 @@ class Panel:
             available = shutil.which(tool)
             title = tool.upper()+('  +' if available else '')
             self.line(title+' · '+age,
-                      (lambda name=tool:tab_action(self.win,'main',name)) if available else None, 'accent')
+                      (lambda name=tool:self.tab('pi',name)) if available else None, 'accent')
             self.line(limits)
             self.line(context)
             if self.h >= 24:
@@ -382,7 +251,7 @@ class Panel:
             self.line(('▸ ' if path.is_dir() else '  ')+path.name,
                       lambda p=path:self.open(p),'active' if i==self.pos else 'plain')
         self.line('s · Shell here   ← · Up',style='muted')
-        self.keys = {'s':lambda:tab_action(self.win,'shell','new',directory=str(self.folder)),
+        self.keys = {'s':lambda:self.tab('shell','new',str(self.folder)),
                      '\033[D':lambda:self.cd(self.folder.parent)}
         if paths:
             self.keys['\r']=lambda:self.open(paths[self.pos])
@@ -410,8 +279,6 @@ class Panel:
         try:
             if self.edit:
                 self.line(self.edit+' › '+self.value+'▏',style='accent')
-            elif self.role.endswith('_tabs'):
-                self.tabstrip()
             elif self.role in ('git','tailscale','claude','codex'):
                 self.card()
             elif self.role in ('preview','upload'):

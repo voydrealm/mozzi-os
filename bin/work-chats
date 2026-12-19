@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Local interactive chat history for the desktop work session."""
+import json
+import os
+from pathlib import Path
+from desk import BIN, STATE as WORK_STATE
+import re
+import select
+import sqlite3
+import subprocess
+import sys
+import termios
+import time
+import tty
+import unicodedata
+from work_ui import Screen, inline_menu, next_tick
+
+HOME = Path.home()
+ID = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
+
+def recent():
+    chats = {}
+    warnings = []
+    try:
+        with sqlite3.connect((HOME/'.codex/state_5.sqlite').as_uri()+'?mode=ro', uri=True, timeout=.5) as db:
+            fields = {r[1] for r in db.execute('pragma table_info(threads)')}
+            label = "coalesce(nullif(name,''),title)" if 'name' in fields else 'title'
+            for sid, stamp, title, cwd, path in db.execute(f"""
+                select id, updated_at, {label}, cwd, rollout_path
+                from threads where archived=0 and source in ('cli','vscode')
+                order by updated_at desc limit 250"""):
+                if ID.fullmatch(sid) and Path(path).is_file():
+                    chats[sid] = (stamp, 'Codex', title, cwd, sid)
+    except sqlite3.Error:
+        warnings.append('Codex unavailable')
+    try:
+        files = {p.stem:p for p in (HOME/'.claude/projects').glob('*/*.jsonl')}
+        with (HOME/'.claude/history.jsonl').open() as history:
+            for line in history:
+                try:
+                    row = json.loads(line)
+                    sid = row['sessionId']
+                    title = row['display'].strip()
+                    if sid in files and ID.fullmatch(sid) and title and not title.startswith('/'):
+                        chats.setdefault(sid, (files[sid].stat().st_mtime, 'Claude', title, row['project'], sid))
+                except (ValueError, KeyError, AttributeError):
+                    continue
+    except OSError:
+        warnings.append('Claude unavailable')
+    return sorted(chats.values(), reverse=True), warnings
+
+def fit(text, width):
+    result = ''
+    for ch in ' '.join((text or 'Untitled').split()):
+        if not ch.isprintable() or unicodedata.combining(ch):
+            continue
+        width -= 2 if unicodedata.east_asian_width(ch) in 'WF' else 1
+        if width < 1:
+            return result + '…'
+        result += ch
+    return result
+
+def age(stamp):
+    seconds = max(0, int(time.time()-stamp))
+    for scale, unit in [(86400,'d'), (3600,'h'), (60,'m')]:
+        if seconds >= scale:
+            return f'{seconds//scale}{unit}'
+    return 'now'
+
+def active_tab():
+    fmt = '#{@role}|#{pane_id}|#{@pi_tab}|#{@tab_chats}|#{@tab_label}'
+    rows = subprocess.check_output(['tmux','list-panes','-t',os.environ['TMUX_PANE'],
+                                    '-F',fmt],text=True)
+    for row in rows.splitlines():
+        if row.startswith('pi|'):
+            _, pane, number, history, name = row.split('|',4)
+            return pane, name or (('Main' if os.getenv('MOZZI_BIN') else 'Pi') if number == '1' else 'Shell '+number), set(history.split())
+    return '', 'Pi', set()
+
+def sections(chats, history):
+    local, others = [], []
+    for chat in chats:
+        key = chat[1].lower()+':'+chat[-1]
+        (local if key in history else others).append(chat)
+    return local, others
+
+STATE = WORK_STATE/'chat-menu.sqlite'
+
+def preferences():
+    STATE.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if not STATE.exists():
+        STATE.touch(mode=0o600,exist_ok=True)
+    db = sqlite3.connect(STATE)
+    db.execute("""create table if not exists labels (
+        id text primary key, title text default '', pinned integer default 0,
+        status text default 'recent')""")
+    return db
+
+def organize(chats, history, prefs, archived):
+    items = []
+    for stamp, tool, title, cwd, sid in chats:
+        custom, pin, status = prefs.get(sid, ('',0,'recent'))
+        if (status == 'archive') != archived:
+            continue
+        items.append((stamp,tool,custom or title,cwd,sid))
+    items.sort(key=lambda row: -prefs.get(row[-1],('',0,''))[1])
+    return sections(items, set() if archived else history)
+
+def edit_chat(title):
+    import curses
+    def edit(window):
+        curses.curs_set(1)
+        name = list(' '.join(title.split()))
+        pos = len(name)
+        while True:
+            window.erase()
+            width = window.getmaxyx()[1]-3
+            window.addstr(0,0,' Enter saves · Esc cancels · Ctrl-U clears')
+            start = max(0,pos-width+1)
+            window.addstr(2,1,fit(''.join(name[start:]),width))
+            window.move(2,min(width,1+pos-start))
+            key = window.get_wch()
+            if key in ('\r','\n',curses.KEY_ENTER):
+                return ''.join(name).strip()
+            if key in ('\x1b','\x03'):
+                return None
+            if key == '\x15':
+                name, pos = [], 0
+            elif key in ('\x7f','\b',curses.KEY_BACKSPACE) and pos:
+                pos -= 1
+                name.pop(pos)
+            elif key == curses.KEY_DC and pos < len(name):
+                name.pop(pos)
+            elif key == curses.KEY_LEFT:
+                pos = max(0,pos-1)
+            elif key == curses.KEY_RIGHT:
+                pos = min(len(name),pos+1)
+            elif key in (curses.KEY_HOME,'\x01'):
+                pos = 0
+            elif key in (curses.KEY_END,'\x05'):
+                pos = len(name)
+            elif isinstance(key,str) and key.isprintable() and len(name)<256:
+                name.insert(pos,key)
+                pos += 1
+    return curses.wrapper(edit)
+
+def remove_history(path, sid):
+    """Rewrite just the selected Claude session's entries under an exclusive lock."""
+    import fcntl
+    import tempfile
+    if path.is_symlink():
+        raise ValueError('Unexpected history location')
+    with path.open('rb') as original:
+        fcntl.flock(original,fcntl.LOCK_EX)
+        before = os.fstat(original.fileno())
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as out:
+            temp = Path(out.name)
+            try:
+                for line in original:
+                    try:
+                        if json.loads(line).get('sessionId') == sid:
+                            continue
+                    except (ValueError,AttributeError):
+                        pass
+                    out.write(line)
+                out.flush()
+                os.fsync(out.fileno())
+                after = path.stat()
+                if (before.st_ino,before.st_mtime_ns) != (after.st_ino,after.st_mtime_ns):
+                    raise ValueError('History changed. Please retry.')
+                os.replace(temp,path)
+            finally:
+                temp.unlink(missing_ok=True)
+
+def delete_saved(tool, sid):
+    import shutil
+    if not ID.fullmatch(sid) or tool not in ('Codex','Claude'):
+        raise ValueError('Invalid chat')
+    active = subprocess.check_output(['tmux','list-panes','-a','-F','#{@work_chat}'],text=True)
+    busy = 'Chat open. Close it before deleting.'
+    if tool.lower()+':'+sid in active.splitlines():
+        raise ValueError(busy)
+    if tool == 'Codex':
+        locks = subprocess.check_output(['lslocks','-n','-u','-o','PATH'],text=True)
+        if sid+'.lock' in locks:
+            raise ValueError(busy)
+        root = HOME/'.codex'
+        with sqlite3.connect((root/'state_5.sqlite').as_uri()+'?mode=ro',uri=True) as db:
+            row = db.execute('select rollout_path from threads where id=?',(sid,)).fetchone()
+        if not row:
+            raise ValueError('Session no longer available')
+        transcript = Path(row[0])
+        if not transcript.resolve().is_relative_to((root/'sessions').resolve()) or not transcript.name.endswith(sid+'.jsonl'):
+            raise ValueError('Unexpected transcript location')
+        subprocess.run(['codex','delete','--force',sid],env=dict(os.environ,CODEX_HOME=str(root)),
+                       capture_output=True,check=True,timeout=30)
+        if transcript.exists():
+            raise ValueError('Codex did not remove the transcript')
+        return
+    root = HOME/'.claude'
+    for meta in (root/'sessions').glob('*.json'):
+        if sid in meta.read_text() and (not meta.stem.isdigit() or Path('/proc',meta.stem).exists()):
+            raise ValueError(busy)
+    files = list((root/'projects').glob('*/'+sid+'.jsonl'))
+    if len(files)!=1 or files[0].is_symlink() or files[0].parent.is_symlink():
+        raise ValueError('Cannot verify a unique local transcript')
+    transcript = files[0]
+    extra = transcript.with_suffix('')
+    if extra.is_symlink() or (extra.exists() and any(p.name not in ('subagents','tool-results') for p in extra.iterdir())):
+        raise ValueError('Unexpected session files. Nothing removed.')
+    if extra.exists():
+        shutil.rmtree(extra)
+    transcript.unlink()
+    remove_history(root/'history.jsonl',sid)
+
+def confirm_delete(chat, title):
+    import curses
+    def ask(win):
+        win.addstr(0,1,fit(title,win.getmaxyx()[1]-4))
+        win.addstr(1,1,chat[1]+' · '+chat[-1])
+        win.addstr(3,1,'Permanently delete this saved chat and transcript?')
+        win.addstr(4,1,'Press y to delete. Any other key cancels.')
+        return win.get_wch() == 'y'
+    return curses.wrapper(ask)
+
+
+def action(verb, sid):
+    if not ID.fullmatch(sid):
+        return
+    if verb == 'copy':
+        subprocess.run(['tmux','set-buffer','-w',sid],check=True)
+        subprocess.run(['tmux','display-message','Chat ID copied to tmux buffer'])
+        return
+    db = preferences()
+    if verb in ('rename','open','delete'):
+        chat = next((item for item in recent()[0] if item[-1] == sid),None)
+        if not chat:
+            return
+        if verb == 'open':
+            if not os.path.isdir(chat[3]):
+                subprocess.run(['tmux','display-message','Chat directory unavailable'])
+                return
+            subprocess.run([BIN/'work-tabs','resume-new',chat[1].lower()+':'+sid,chat[3]])
+            return
+        row = db.execute('select title from labels where id=?',(sid,)).fetchone()
+        current = (row and row[0]) or chat[2]
+        if verb == 'delete':
+            if not confirm_delete(chat,current):
+                return
+            try:
+                delete_saved(chat[1],sid)
+            except (OSError,ValueError,sqlite3.Error,subprocess.SubprocessError) as exc:
+                message = str(exc) if isinstance(exc,ValueError) else 'Delete failed. Check the saved chat before retrying.'
+                subprocess.run(['tmux','display-message','-d','6000',message])
+                return
+            with db:
+                db.execute('insert or ignore into labels(id) values(?)',(sid,))
+                db.execute('delete from labels where id=?',(sid,))
+            subprocess.run(['tmux','display-message','Saved conversation deleted'])
+            return
+        title = edit_chat(current)
+        if title is None:
+            return
+    with db:
+        db.execute('insert or ignore into labels(id) values(?)',(sid,))
+        if verb == 'rename':
+            db.execute('update labels set title=? where id=?',(title,sid))
+        elif verb in ('pin','unpin'):
+            db.execute('update labels set pinned=? where id=?',(int(verb=='pin'),sid))
+        elif verb in ('archive','restore'):
+            db.execute('update labels set status=? where id=?',('archive' if verb=='archive' else 'recent',sid))
+
+def menu(screen, chat, pinned, archived, x, y):
+    """Keep the menu inside the sidebar and accept clicks without hover events."""
+    sid = chat[-1]
+    choices = [('r','Rename','rename'),
+               ('p','Unpin' if pinned else 'Pin','unpin' if pinned else 'pin'),
+               ('o','Open in new tab','open'), ('c','Copy chat ID','copy'),
+               ('a','Restore' if archived else 'Archive','restore' if archived else 'archive'),
+               ('d','Delete…','delete')]
+    verb = inline_menu(screen, f'{chat[1]} · {sid[:8]}',
+                       [(k,label,v,v == 'delete') for k,label,v in choices], y)
+    if verb in ('rename','delete'):
+        title = ' Rename chat ' if verb == 'rename' else ' Delete saved chat '
+        subprocess.run(['tmux','display-popup','-E','-w','60','-h','8','-T',title,
+                        f'{BIN}/work-chats {verb} {sid}'])
+    elif verb:
+        action(verb,sid)
+
+def run():
+    db = preferences()
+    archived = False
+    version = None
+    screen = Screen()
+    refresh = offset = local_offset = 0
+    last = previous = active = None
+    right_click = None
+    pending = b''
+    while True:
+        w, h = os.get_terminal_size()
+        tab = active_tab()
+        changed = db.execute('pragma data_version').fetchone()
+        if tab != active or time.time() >= refresh or version != changed:
+            version = changed
+            prefs = {sid:(title,pin,status) for sid,title,pin,status in
+                     db.execute('select id,title,pinned,status from labels')}
+            if not active or tab[0] != active[0]:
+                last = None
+                offset = local_offset = 0
+            active = tab
+            chats, warnings = recent()
+            local, others = organize(chats, tab[2], prefs, archived)
+            refresh = next_tick()
+            previous = None
+        capacity = min(len(local),max(1,(h-4)//6))
+        local_offset = max(0,min(local_offset,len(local)-capacity))
+        count = max(0,(h-3-max(1,capacity*2))//2)
+        offset = max(0,min(offset,len(others)-count))
+        if previous != (w,h,offset,local_offset):
+            previous = w,h,offset,local_offset
+            title = 'CHAT ARCHIVE' if archived else f'THIS TAB · {tab[1]}'
+            lines = ['\033[1;97;48;5;25m'+fit(title,w).ljust(w)+'\033[0m']
+            targets = {}
+            def entries(items):
+                for chat in items:
+                    stamp, tool, title, cwd, sid = chat
+                    marker = '★' if prefs.get(sid,('',0,''))[1] else ' '
+                    color = 25 if tool == 'Codex' else 130
+                    targets[len(lines)+1] = targets[len(lines)+2] = chat
+                    lines.extend([f'\033[38;5;{color}m{marker}{tool}\033[0m  \033[2m{age(stamp)}\033[0m',
+                                  ' '+fit(title,w-2)])
+            if not archived:
+                entries(local[local_offset:local_offset+capacity])
+                if not local:
+                    lines.append('\033[2m'+fit('No chats in this tab yet',w)+'\033[0m')
+            divider = len(lines)+1
+            shown = others[offset:offset+count]
+            toggle = '[Back]' if archived else '[Archive]'
+            heading = 'SAVED CHATS' if archived else 'RECENT CHATS'
+            title = f'{heading} {len(others)}'
+            gap = max(0,w-len(toggle))
+            lines.extend(['\033[1;97;48;5;25m'+fit(title,gap).ljust(gap)+'\033[38;5;24;48;5;153m'+toggle+'\033[0m',
+                          '\033[2m'+fit(' '.join(warnings) or 'Double-click · Right-click menu',w)+'\033[0m'])
+            entries(shown)
+            if archived and not shown:
+                lines.append(' No archived chats')
+            screen.draw(lines)
+        if not select.select([0],[],[],min(.5,max(0,refresh-time.time())))[0]:
+            continue
+        pending = (pending+os.read(0,1024))[-2048:]
+        while (match := re.search(rb'\x1b\[<(\d+);(\d+);(\d+)([Mm])',pending)):
+            pending = pending[match.end():]
+            button,x,y = map(int,match.groups()[:3])
+            if match[4] == b'm':
+                if button == 2 and right_click:
+                    item, pinned, view, mx, my = right_click
+                    right_click = None
+                    menu(screen,item,pinned,view,mx,my)
+                    refresh = 0
+                continue
+            if button in (64,65):
+                if y < divider and len(local) > capacity:
+                    local_offset += 1 if button == 65 else -1
+                else:
+                    offset += 3 if button == 65 else -3
+                last = None
+                continue
+            if button == 0 and y == divider and x > gap:
+                archived = not archived
+                refresh = offset = local_offset = 0
+                last = None
+                continue
+            right_click = None
+            if button == 2 and y in targets:
+                last = None
+                item = targets[y]
+                right_click = (item,prefs.get(item[-1],('',0,''))[1],archived,x,y)
+                continue
+            if button or y not in targets:
+                continue
+            _, tool, _, cwd, sid = targets[y]
+            now = time.monotonic()
+            if last and last[0] == sid and now-last[1] < .55:
+                last = None
+                if not os.path.isdir(cwd):
+                    subprocess.run(['tmux','display-message','Chat directory unavailable'])
+                    continue
+                subprocess.run([BIN/'work-tabs','resume',tool.lower()+':'+sid,cwd])
+            else:
+                last = sid,now
+
+if __name__ == '__main__':
+    if len(sys.argv) == 3:
+        action(*sys.argv[1:])
+        sys.exit(0)
+    saved = termios.tcgetattr(0)
+    try:
+        tty.setcbreak(0)
+        print('\033[?1049h\033[?25l\033[?1000h\033[?1006h',end='',flush=True)
+        run()
+    finally:
+        termios.tcsetattr(0,termios.TCSANOW,saved)
+        print('\033[?1006l\033[?1000l\033[?25h\033[?1049l',end='',flush=True)

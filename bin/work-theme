@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -eu
+s=${WORK_SESSION:-work}
+bin=${MOZZI_BIN:-$HOME/bin}
+file="${MOZZI_STATE:-$HOME/.local/state/work}/theme"
+theme=${MOZZI_THEME:-light}
+if [[ -f $file ]]; then theme=$(<"$file"); fi
+if [[ ${1:-} == toggle ]]; then
+  if [[ $theme == light ]]; then theme=dark; else theme=light; fi
+fi
+if [[ $theme == dark ]]; then
+  status='#1a2b44' text='#dbeafe' active='#111d30' bg='#0e1726'
+  edge='#456184' accent='#79baff' title='#bddaff' highlight='#315681'
+  prompt='#243c5b' message='#1f334e'
+  border=$status body=$text focused=$text selected=$text current=$accent
+else
+  status='#dceaff' text='#193556' active='#ffffff' bg='#f7faff'
+  edge='#799ac4' accent='#125cbe' title='#214774' highlight='#badbff'
+  prompt='#dceaff' message='#e7f1ff'
+  border='#edf4ff' body='#192f49' focused='#132b46' selected='#142f50' current='#104f9c'
+fi
+pi_palette() {
+  tmux set -pt "$1" 'pane-colours[235]' "$prompt" \
+    \; set -pt "$1" 'pane-colours[236]' "$message" \
+    \; set -pt "$1" 'pane-colours[252]' "$title"
+}
+panel_palette() {
+  local entry index
+  local -a args=()
+  # Index 25 is shared by white-on-gray headings and tool labels.
+  local -a palette
+  if [[ $theme == dark ]]; then
+    palette=(25:#757575 33:#505050 28:#5ddeab 130:#ffbe73 160:#ff868c
+             241:#bcbcbc 91:#d2a7ff 153:#303030 17:#eeeeee 24:#dddddd 22:#70dfbf)
+  else
+    palette=(25:#505050 33:#404040 153:#e4e4e4 17:#202020 24:#383838)
+    for index in 28 130 160 241 91 22; do
+      args+=(set -put "$1" "pane-colours[$index]" ';')
+    done
+  fi
+  for entry in "${palette[@]}"; do
+    args+=(set -pt "$1" "pane-colours[${entry%:*}]" "${entry#*:}" ';')
+  done
+  tmux "${args[@]}"
+}
+case ${1:-} in
+  --pi) pi_palette "$2"; exit ;;
+  --panel) panel_palette "$2"; exit ;;
+esac
+win=$(tmux display -pt "$s:0" '#{window_id}')
+tmux set -t "$s:" @work_theme "$theme" \
+  \; set -t "$s:" status-style "bg=$status,fg=$text" \
+  \; set -t "$s:" message-style 'bg=#1554a3,fg=#ffffff,bold' \
+  \; set -t "$s:" message-command-style 'bg=#1554a3,fg=#ffffff' \
+  \; set -t "$s:" status-right ' #[bold]#H#[nobold]  %a %d %b  %H:%M ' \
+  \; set -wt "$s:0" window-style "bg=$bg,fg=$body" \
+  \; set -wt "$s:0" window-active-style "bg=$active,fg=$focused" \
+  \; set -wt "$s:0" pane-border-style "fg=$edge,bg=$border" \
+  \; set -wt "$s:0" pane-active-border-style "fg=$accent,bg=$border,bold" \
+  \; set -wt "$s:0" window-status-current-style "fg=$current,bg=$status,bold" \
+  \; set -wt "$s:0" mode-style "bg=$highlight,fg=$selected" \
+  \; set -wt "$s:0" pane-border-format " #[fg=$title,bold]#{pane_title}#[default] "
+while read -r session pane role; do
+  if [[ $role == pi && ( $session == "$s" || $session == "work-tabs-${win#@}" ) ]]; then
+    pi_palette "$pane"
+  elif [[ $session == "$s" ]]; then
+    case $role in
+      pi_tabs|shell_tabs|resources|claude|codex|tailscale|upload|preview|chats|controls|todo) panel_palette "$pane" ;;
+    esac
+  fi
+done < <(tmux list-panes -a -F '#{session_name} #{pane_id} #{@role}')
+if [[ ${1:-} == toggle ]]; then
+  mkdir -p "$(dirname "$file")"
+  printf '%s\n' "$theme" > "$file"
+fi
+if [[ $s == work && -x $bin/work-spaces ]]; then
+  "$bin/work-spaces" theme
+fi

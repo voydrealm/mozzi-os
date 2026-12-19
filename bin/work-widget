@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+import sys
+from widgets import Panel
+
+Panel(sys.argv[1]).run()

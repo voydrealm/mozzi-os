@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""Swap shell tabs into the Pi and Shell slots, keeping parked panes detached."""
+from datetime import datetime
+from pathlib import Path
+from desk import BIN, STATE as WORK_STATE
+import tempfile
+import fcntl
+import hashlib
+import json
+import sqlite3
+import os
+import re
+import subprocess
+import sys
+import tty
+import termios
+import unicodedata
+
+def tm(*args):
+    return subprocess.check_output(['tmux', *args], text=True).rstrip('\n')
+
+def info(target, fmt):
+    return tm('display-message', '-p', '-t', target, fmt)
+
+def cells(text):
+    return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1
+               for c in text if not unicodedata.combining(c))
+
+def edit_name(pane, win):
+    """Read a literal label in the popup, outside the refresh lock."""
+    saved = termios.tcgetattr(0)
+    name = ''
+    try:
+        tty.setcbreak(0)
+        print(' Enter saves · Esc cancels · Blank resets')
+        while True:
+            print('\r\033[K Name: '+name, end='', flush=True)
+            key = sys.stdin.read(1)
+            if not key or key in ('\033', '\x03'):
+                return
+            if key in ('\r', '\n'):
+                tm('set', '-pt', pane, '@tab_label', name.strip())
+                break
+            if key in ('\x7f','\b'):
+                name = name[:-1]
+            elif key == '\x15':
+                name = ''
+            elif key.isprintable() and cells(name+key) <= 32 and len(name)<64:
+                name += key
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, saved)
+    subprocess.run([sys.argv[0], '--window', win, 'refresh'])
+
+COLORS = {'idle': 84, 'busy': 220, 'settling': 220, 'input': 203, 'done': 75}
+SHELLS = {'bash', 'zsh', 'fish', 'sh', 'dash', 'nu'}
+PROMPT = re.compile(
+    r'would you like to (?:run|proceed|make|allow|apply)|do you want to (?:proceed|allow|run|make|trust)'
+    r'|press enter to confirm|enter to (?:confirm|submit|select)|esc to cancel'
+    r'|yes, (?:proceed|allow)|waiting for (?:approval|input)|\[y/n\]|\(y/n\)', re.I)
+WORKING = re.compile(r'esc to interrupt|ctrl.c to interrupt|esc to stop|^[✢✳✶✻✽⏺*] .+…\s*\(', re.I | re.M)
+
+def signal(command, screen, previous, acknowledge=False):
+    if command in {'codex', 'claude', 'node'} or command.startswith('claude-'):
+        if PROMPT.search(screen):
+            return 'input'
+        if WORKING.search(screen):
+            return 'busy'
+    elif command not in SHELLS:
+        return 'busy'
+    if previous == 'busy':
+        return 'settling'
+    if previous in ('settling', 'done') and not acknowledge:
+        return 'done'
+    return 'idle'
+
+def light(pane, data, acknowledge):
+    command, previous = data.get(pane, ('bash', ''))
+    screen = ''
+    if command in {'codex', 'claude', 'node'} or command.startswith('claude-'):
+        screen = '\n'.join(tm('capture-pane', '-p', '-t', pane).rstrip().splitlines()[-14:])
+    state = signal(command, screen, previous, acknowledge)
+    if state != previous:
+        tm('set', '-pt', pane, '@pi_light', state)
+    return COLORS[state]
+
+def current_chat(pane, command):
+    """Match the Codex footer or the Claude process on this pane's tty."""
+    home = Path.home()
+    if command in ('codex','node'):
+        footer = tm('capture-pane','-pt',pane).rstrip().splitlines()[-4:]
+        fields = {part.strip() for line in footer for part in line.split(' · ')[1:] if part.strip()}
+        if fields:
+            with sqlite3.connect((home/'.codex/state_5.sqlite').as_uri()+'?mode=ro',
+                                 uri=True, timeout=.1) as db:
+                matches = [sid for sid,title in db.execute("""
+                    select id,coalesce(nullif(name,''),title) from threads
+                    where archived=0 and source in ('cli','vscode')""") if title in fields]
+            if len(matches) == 1:
+                return 'codex:'+matches[0]
+    if command.startswith('claude') or command == 'node':
+        tty_path = info(pane, '#{pane_tty}')
+        for meta in (home/'.claude/sessions').glob('*.json'):
+            if not meta.stem.isdigit():
+                continue
+            try:
+                if os.readlink(f'/proc/{meta.stem}/fd/0') == tty_path:
+                    sid = json.loads(meta.read_text()).get('sessionId','')
+                    if re.fullmatch(r'[0-9a-f-]{36}',sid):
+                        return 'claude:'+sid
+            except (OSError,ValueError):
+                continue
+    return ''
+
+def remember_chat(pane, chat):
+    old = info(pane, '#{@tab_chats}').split()
+    updated = [chat] + [item for item in old if item != chat]
+    if old != updated[:250]:
+        tm('set','-pt',pane,'@tab_chats',' '.join(updated[:250]))
+
+def observe(pane, command):
+    try:
+        chat = current_chat(pane,command)
+        if chat:
+            if info(pane,'#{@work_chat}') != chat:
+                tm('set','-pt',pane,'@work_chat',chat)
+            remember_chat(pane,chat)
+        elif command in SHELLS and info(pane,'#{@work_chat}'):
+            tm('set','-pu','-t',pane,'@work_chat')
+    except (OSError,sqlite3.Error,subprocess.CalledProcessError):
+        pass
+
+def main(win, action, arg='', client='', slot='pi'):
+    home = win == info('=work:0', '#{window_id}')
+    park = ('work-tabs-' if slot == 'pi' else 'work-shell-tabs-') + win[1:]
+    launcher = str(BIN/'work-tabs')
+    cmd = launcher + ' --window ' + win
+    rows = tm('list-panes', '-a', '-F',
+              '#{session_name} #{window_id} #{pane_id} #{@role} #{@pi_tab} #{pane_dead} #{@pi_light} #{pane_current_command}|').splitlines()
+    tabs, data = {}, {}
+    controls = sidebar = strip = active = None
+    for row in rows:
+        session, window, pane, role, number, dead, previous, command = row[:-1].split(' ', 7)
+        data[pane] = (command, previous)
+        if window == win and role == 'controls':
+            controls = pane
+        if window == win and role == 'chats':
+            sidebar = pane
+        if window == win and role == slot + '_tabs':
+            strip = pane
+        if window == win and role == slot:
+            if active is not None:
+                raise SystemExit('Ambiguous tab hosts')
+            active = int(number or 1)
+            tabs[active] = pane
+            exited = dead == '1'
+        elif session == park and role == slot and number:
+            tabs[int(number)] = pane
+    if active is None:
+        return
+    current = tabs[active]
+    if slot == 'pi' and action in ('lights','refresh','install','resume','click'):
+        for candidate in tabs.values():
+            observe(candidate, data[candidate][0])
+    if action == 'lights' and exited:
+        return
+    if action == 'install':
+        if not strip:
+            if home and slot == 'pi' and not os.getenv('MOZZI_BIN'):
+                from work_profile import restore_todo
+                restore_todo(park, current, tabs, tm, info, remember_chat)
+            strip = tm('split-window', '-dbvP', '-l', '2', '-t', current, '-F', '#{pane_id}', '')
+            tm('set', '-pt', strip, '@role', slot + '_tabs')
+            tm('select-pane', '-t', strip, '-T', slot.capitalize() + ' tabs')
+        # tmux distributes vertical growth across all children of a split.
+        # Return extra rows to the terminal below this strip on layout changes.
+        hook = 'window-layout-changed[93]' if slot == 'pi' else 'window-layout-changed[94]'
+        changed = '#{P:#{?#{&&:#{==:#{pane_id},' + strip + '},#{!=:#{pane_height},1}},x,}}'
+        tm('set-hook', '-wt', win, hook,
+           f'if-shell -F "{changed}" "resize-pane -t {strip} -y 1"')
+        if info(strip, '#{pane_height}') != '1':
+            tm('resize-pane', '-t', strip, '-y', '1')
+        tm('set', '-wt', win, '@work_tabs', '1')
+        tm('set', '-pt', current, '@pi_tab', str(active))
+        tm('set', '-pt', current, 'remain-on-exit', 'on')
+        tm('set-hook', '-wt', win, 'pane-died[92]', f'run-shell -b "{cmd} refresh"')
+        if home:
+            tm('set', '-t', 'work:', 'status-interval', '3')
+            tm('set', '-t', 'work:', 'status-position', 'top')
+            tm('set', '-t', 'work:', 'status-left-length', '1000')
+            tm('bind-key', '-n', 'MouseDown1StatusLeft', 'if-shell', '-F',
+               '#{==:#{session_name},work}', f'run-shell "{launcher} status #{{mouse_x}} #{{client_name}}"')
+    width = int(info(strip, '#{pane_width}')) if strip else 80
+    names = dict(line.split('|',1) for line in
+                 tm('list-panes','-a','-F','#{pane_id}|#{@tab_label}').splitlines())
+    def label(n):
+        default = ('Main' if os.getenv('MOZZI_BIN') else 'Pi') if slot == 'pi' and n == 1 else 'Shell'
+        return f'{n} {names.get(tabs.get(n)) or default}'
+    def closable(n):
+        return len(tabs) > 1 and n == active
+    def overflow():
+        return sum(cells(label(n))+5+2*closable(n) for n in tabs)+5 > width
+    def shown(n):
+        text = label(n)
+        if not overflow() or cells(text) <= width-18:
+            return text
+        while text and cells(text) > width-19:
+            text = text[:-1]
+        return text.rstrip()+'…' if text else str(n)
+    def positions():
+        start = 3 if overflow() else 0
+        for n in ([active] if overflow() else sorted(tabs)):
+            end = start + cells(shown(n)) + 5 + 2*closable(n)
+            yield n, start, end
+            start = end
+    plus_label, save_label = '  +  ', '  Save  '
+    chats_label = '  Chats  '
+    theme = info(current, '#{@work_theme}') or 'light'
+    theme_x = len(save_label)+(0 if sidebar else len(chats_label))
+    if action == 'status':
+        x = int(arg)
+        if theme_x <= x < theme_x+9:
+            subprocess.run([BIN/'work-theme','toggle'],check=True)
+            theme = info(current, '#{@work_theme}')
+        elif x < len(save_label):
+            action = 'save'
+        elif not sidebar and x < len(save_label)+len(chats_label):
+            action = 'show'
+        else:
+            return
+    if action in ('click', 'rename'):
+        if not strip:
+            return
+        x = int(arg)
+        hit = next((tabs[n] for n,a,b in positions() if a+3 <= x < a+3+cells(shown(n))), '')
+        if action == 'rename':
+            # Resolve this click under the tab lock. The first click may still
+            # be queued when tmux expands a DoubleClick binding.
+            if hit:
+                subprocess.Popen(['tmux','display-popup','-c',client,'-E','-w','48','-h','4',
+                                  '-T',' Rename tab ','-s','bg=colour231,fg=colour17',
+                                  '-S','fg=colour25',f'{cmd} edit {hit}'],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            return
+        plus = list(positions())[-1][2]
+        if overflow() and (x < 3 or plus <= x < plus+3):
+            numbers = sorted(tabs)
+            step = -1 if x < 3 else 1
+            action = str(numbers[(numbers.index(active)+step) % len(numbers)])
+        elif plus + (3 if overflow() else 0) <= x < plus + (3 if overflow() else 0) + len(plus_label):
+            action = 'new'
+        else:
+            action = next((str(n) for n,a,b in positions() if a <= x < b), '')
+            if any(closable(n) and b - 3 <= x < b for n, _, b in positions()):
+                tm('confirm-before', '-b', '-t', client, '-p',
+                   f'Close {slot} tab {active} and stop its processes? (y/n)',
+                   f'run-shell "{cmd} {slot} close {current}"')
+                return
+    if action == 'hide' and sidebar:
+        tm('set', '-wt', win, '@sidebar_width', info(sidebar, '#{pane_width}'))
+        tm('set', '-wt', win, '@sidebar_layout', info(current, '#{window_layout}'))
+        if info(sidebar, '#{pane_active}') == '1' or (controls and info(controls, '#{pane_active}') == '1'):
+            tm('select-pane', '-t', current)
+        tm('set-hook','-wu','-t',win,'window-layout-changed[95]')
+        if controls:
+            tm('kill-pane','-t',controls)
+        tm('kill-pane', '-t', sidebar)
+        tm('set', '-wt', win, '@hidden_layout', info(current, '#{window_layout}'))
+        sidebar = strip = active = None
+    if action == 'show' and not sidebar:
+        unchanged = info(current, '#{window_layout}') == info(current, '#{@hidden_layout}')
+        width = int(info(current, '#{@sidebar_width}') or 36)
+        width = min(width, int(info(current, '#{window_width}')) // 3)
+        sidebar = tm('split-window', '-dhbfP', '-F', '#{pane_id}', '-t', current,
+                     '-l', str(width), str(BIN/'work-chats'))
+        tm('set', '-pt', sidebar, '@role', 'chats')
+        tm('select-pane', '-t', sidebar, '-T', 'Recent chats')
+        subprocess.run([BIN/'work-theme','--panel',sidebar],check=True)
+    start_controls = False
+    if sidebar and not controls and slot == 'pi' and action in ('install','show','controls'):
+        start_controls = True
+        controls = tm('split-window','-dbvP','-l','9','-t',sidebar,'-F','#{pane_id}',
+                      '')
+        tm('set','-pt',controls,'@role','controls')
+        tm('select-pane','-t',controls,'-T','Navigation')
+        tm('set','-pt',controls,'pane-border-format','')
+        subprocess.run([BIN/'work-theme','--panel',controls],check=True)
+    if controls and slot == 'pi' and action in ('install','show','controls'):
+        changed = '#{P:#{?#{&&:#{==:#{pane_id},' + controls + '},#{!=:#{pane_height},8}},x,}}'
+        tm('set-hook','-wt',win,'window-layout-changed[95]',
+           f'if-shell -F "{changed}" "resize-pane -t {controls} -y 8"')
+        tm('resize-pane','-t',controls,'-y','8')
+        if action == 'show' and unchanged:
+            tm('select-layout', '-t', win, info(current, '#{@sidebar_layout}'))
+        if start_controls:
+            tm('respawn-pane','-t',controls,str(BIN/'work-controls'))
+    if action == 'save':
+        folder = Path.home() / 'Documents' / 'tmux'
+        try:
+            output = subprocess.check_output(
+                ['tmux', 'capture-pane', '-pJ', '-S', '-', '-t', current])
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            prefix = f'pi-{active}-{datetime.now():%Y%m%d-%H%M%S}-'
+            with tempfile.NamedTemporaryFile(dir=folder, prefix=prefix, suffix='.txt',
+                                             delete=False) as snapshot:
+                snapshot.write(output)
+            message = f'Saved {snapshot.name}'
+        except (OSError, subprocess.CalledProcessError) as error:
+            message = f'Save failed ({error})'
+        if client:
+            tm('display-message', '-c', client, '-d', '5000', message)
+        else:
+            print(message)
+        return
+    closing = action == 'close' and arg == current and len(tabs) > 1
+    if (exited or closing) and len(tabs) > 1:
+        action = str(min(n for n in tabs if n != active))
+    elif exited:
+        tm('respawn-pane', '-t', current)
+    resume = None
+    if action in ('resume','resume-new'):
+        if not re.fullmatch(r'(codex|claude):[0-9a-f-]{36}', arg):
+            return
+        for number, candidate in tabs.items():
+            if action == 'resume' and info(candidate, '#{@work_chat}') == arg and info(candidate, '#{pane_current_command}') not in SHELLS:
+                action = str(number)
+                break
+        else:
+            resume = arg
+            action = 'new'
+    agent = action in ('agent','claude','codex')
+    tool = 'claude' if action == 'claude' else 'codex'
+    if agent:
+        action = 'new'
+    workspace = None
+    if action == 'service':
+        from work_services import SERVICES
+        if arg not in SERVICES:
+            return
+        title, workspace = SERVICES[arg]
+        if not workspace.is_dir() or not os.access(workspace, os.X_OK):
+            tm('display-message', f'Workspace unavailable: {workspace}')
+            return
+        action = 'new'
+    if action == 'new':
+        n = max(tabs) + 1
+        size = info(current, '#{pane_width} #{pane_height}').split()
+        create = (['new-window', '-t', park + ':'] if len(tabs) > 1 else
+                  ['new-session', '-s', park, '-x', size[0], '-y', size[1]])
+        start = client if resume else workspace
+        if slot == 'shell' and os.path.isdir(arg):
+            start = arg
+        if not start:
+            root = info(win, '#{@workspace_dir}')
+            start = root if root and os.path.isdir(root) else info(current, '#{pane_current_path}')
+        pane = tm(*create, '-dP', '-F', '#{pane_id}', '-c', start)
+        tm('resize-window', '-t', pane, '-x', size[0], '-y', size[1])
+        tm('set', '-pt', pane, '@pi_tab', str(n))
+        tm('set', '-pt', pane, 'remain-on-exit', 'on')
+        tm('set', '-pt', pane, '@role', slot)
+        if workspace:
+            names[pane] = title
+            tm('set', '-pt', pane, '@tab_label', title)
+        tm('select-pane', '-t', pane, '-T', label(n))
+        if slot == 'pi':
+            subprocess.run([BIN/'work-theme', '--pi', pane], check=True)
+        tabs[n] = pane
+        action = str(n)
+    if action.isdigit() and int(action) in tabs:
+        target = int(action)
+        if active != target:
+            tm('swap-pane', '-d', '-s', tabs[target], '-t', current)
+            if exited or closing:
+                tm('kill-pane', '-t', current)
+                del tabs[active]
+            active = target
+        tm('select-pane', '-t', tabs[active])
+    if (workspace or agent) and slot == 'pi':
+        tm('send-keys', '-t', pane, tool, 'Enter')
+    if resume:
+        tool, sid = resume.split(':')
+        command = 'codex resume' if tool == 'codex' else 'claude --resume'
+        remember_chat(pane, resume)
+        tm('set', '-pt', pane, '@work_chat', resume)
+        tm('send-keys', '-t', pane, '-l', f'{command} {sid}')
+        tm('send-keys', '-t', pane, 'Enter')
+    colors = {n: light(tabs[n], data, action == str(n)) for n in tabs}
+    bar = '\033[0m ‹ ' if overflow() else ''
+    for n,_,_ in positions():
+        color = colors[n]
+        style = '48;5;25;97;1' if n == active else '48;5;153;38;5;17;22'
+        if n != active:
+            color = {84:22, 220:130, 203:160, 75:25}.get(color,color)
+        suffix = '  × ' if closable(n) else '  '
+        bar += f'\033[{style}m \033[38;5;{color}m● \033[{style}m{shown(n)}{suffix}'
+    if strip:
+        if overflow():
+            bar += '\033[0m › '
+        bar += f'\033[48;5;33;97;1m{plus_label}\033[0m'
+        if width < list(positions())[-1][2] + len(plus_label) + (3 if overflow() else 0):
+            bar = f' {active} '
+        digest = hashlib.sha256(f'{width}:{bar}'.encode()).hexdigest()
+        if action == 'install' or info(strip, '#{@bar_hash}') != digest:
+            subprocess.run(['tmux','display-message','-I','-t',strip],
+                           input='\033[?25l\033[H'+bar+'\033[K', text=True, check=True)
+            tm('set', '-pt', strip, '@bar_hash', digest)
+    if slot == 'shell' or not home:
+        return
+    bar = f'#[bg=colour25,fg=white,bold]{save_label}'
+    if not sidebar:
+        bar += f'#[bg=colour153,fg=colour17,bold]{chats_label}'
+    if theme == 'dark':
+        bar += '#[bg=#e0efff,fg=#173658,bold]  Light  '
+    else:
+        bar += '#[bg=#1a2b44,fg=#e0efff,bold]  Dark   '
+    bar += '#[default] '
+    if tm('show', '-v', '-t', 'work:', 'status-left') != bar:
+        tm('set', '-t', 'work:', 'status-left', bar)
+
+def dispatch(win, args):
+    if args[0] in ('shell', 'pi'):
+        main(win, *args[1:], slot=args[0])
+    else:
+        main(win, *args)
+        if args[0] in ('install', 'lights', 'refresh'):
+            main(win, *args, slot='shell')
+
+
+args = sys.argv[1:]
+explicit = args[:1] == ['--window']
+if explicit:
+    win, args = args[1], args[2:]
+    if not re.fullmatch(r'@[0-9]+', win) or win not in tm(
+            'list-windows', '-t', '=work', '-F', '#{window_id}').splitlines():
+        raise SystemExit('Unknown work window')
+else:
+    win = info('=work:0', '#{window_id}')
+    # Existing sidebar processes invoke us without a window argument.
+    source = os.environ.get('TMUX_PANE', '')
+    if source and args[0] in ('agent', 'new', 'pi', 'shell', 'resume', 'resume-new', 'refresh'):
+        for row in tm('list-panes', '-s', '-t', '=work', '-F',
+                      '#{pane_id} #{window_id} #{@role}').splitlines():
+            pane, owner, role = row.split(' ', 2)
+            if pane == source and role in ('controls', 'chats', 'tailscale'):
+                win = owner
+                break
+
+if args[0] == 'edit':
+    if len(args) == 2 and re.fullmatch(r'%[0-9]+', args[1]):
+        owner, role = info(args[1], '#{window_id} #{@role}').split(' ', 1)
+        if owner == win and role in ('pi', 'shell'):
+            edit_name(args[1], win)
+    sys.exit(0)
+
+os.makedirs(WORK_STATE, exist_ok=True)
+with open(WORK_STATE/'tabs.lock', 'a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    dispatch(win, args)
+    if not explicit and args == ['lights']:
+        for other in tm('list-windows', '-t', '=work', '-f', '#{@work_tabs}',
+                        '-F', '#{window_id}').splitlines():
+            if other != win:
+                dispatch(other, args)

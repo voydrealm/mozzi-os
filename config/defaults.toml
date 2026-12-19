@@ -1,0 +1,4 @@
+theme = "dark"
+sidebar = true
+usage = true
+panels = []

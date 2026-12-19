@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Mozzi OS workspace strip and starter layout for the work session."""
+from pathlib import Path
+from datetime import datetime
+import hashlib
+import os
+from desk import BIN
+import projects
+import re
+import tempfile
+import subprocess
+import sys
+
+from work_ui import tmux_dropdown
+
+HOME = '=work:0'
+SCRIPT = BIN/'work-spaces'
+PORTABLE = bool(os.getenv('MOZZI_BIN'))
+STYLES = ('window-style', 'window-active-style', 'pane-border-style',
+          'pane-active-border-style', 'mode-style', 'pane-border-lines',
+          'pane-border-status', 'menu-style', 'menu-selected-style',
+          'menu-border-style')
+
+def tm(*args):
+    return subprocess.check_output(['tmux', *args], text=True).rstrip('\n')
+
+def style(window):
+    commands = []
+    for key in STYLES:
+        commands += ['set', '-wt', window, key, tm('show', '-wAv', '-t', HOME, key), ';']
+    commands += ['set', '-wt', window, 'pane-border-format',
+                 ' #[bold]#{?@workspace_label,#{@workspace_label},#{pane_title}}#[default] ']
+    tm(*commands)
+
+def appearance():
+    dark = tm('show', '-qv', '-t', HOME, '@work_theme') == 'dark'
+    if dark:
+        bar, canvas, focused, line = '#191e28', '#10141c', '#151b25', '#697477'
+        ink, muted, accent, chip = '#e4eaf3', '#b5bfd0', '#68e1c1', '#283140'
+    else:
+        bar, canvas, focused, line = '#e6ecf2', '#f5f7fa', '#ffffff', '#808b91'
+        ink, muted, accent, chip = '#172539', '#43566c', '#006955', '#d5dfe9'
+    selected = f'bg={accent},fg={canvas},bold'
+    session = {
+        'status-style': f'bg={bar},fg={ink}',
+        'message-style': selected,
+        'message-command-style': selected,
+        'status-right': (f' #[fg={muted}]#H  ·  %a %d %b  '
+                         f'#[bg={chip},fg={accent},bold]  %H:%M  '),
+    }
+    window = {
+        'menu-style': f'bg={bar},fg={ink}',
+        'menu-border-style': f'fg={line},bg={bar}',
+        'menu-selected-style': selected,
+        'window-style': f'bg={canvas},fg={ink}',
+        'window-active-style': f'bg={focused},fg={ink}',
+        'pane-border-lines': 'heavy',
+        'pane-border-style': f'fg={line},bg={canvas}',
+        'pane-active-border-style': f'fg={accent},bg={canvas}',
+        'mode-style': f'bg={chip},fg={accent},bold',
+        'pane-border-format': (
+            '#{?@slot,#[bold] F6 ▾ #[default],} #{?pane_active,#[reverse bold] ● #{pane_title} ,'
+            f'#[fg={muted}] #{{pane_title}} }}#[default] '),
+    }
+    commands = []
+    for flag, options in (('-t', session), ('-wt', window)):
+        for key, value in options.items():
+            commands.extend(['set', flag, HOME, key, value, ';'])
+    tm(*commands[:-1])
+
+def install():
+    appearance()
+    # Native window ranges keep mouse selection and the context menu.
+    dark = '#{==:#{@work_theme},dark}'
+    muted = '#{?' + dark + ',#b5bfd0,#43566c}'
+    surface = '#{?' + dark + ',#283140,#d5dfe9}'
+    accent = '#{?' + dark + ',#68e1c1,#006955}'
+    inverse = '#{?' + dark + ',#10141c,#f5f7fa}'
+    label = ' #{?#{==:#{window_index},0},⌂  Home,▤  #{=18:window_name}} '
+    strip = ('#[align=left range=left bold fg=' + accent + ']  MOZZI OS ▾  #[norange default]'
+             '#{?#{P:#{?#{==:#{@role},chats},1,}},,#[range=left] Chats #[norange]}'
+             '#[list=on]#[list=left-marker]‹#[list=right-marker]›#[list=on]'
+             '#{W:#[range=window|#{window_index} fg=' + muted + ' bg=' + surface + ']'
+             ' ' + label + ' #[norange default] ,'
+             '#[range=window|#{window_index} list=focus bg=' + accent + ' fg=' + inverse + ' bold]'
+             ' ' + label + ' #[norange]#{?#{==:#{window_index},0},,'
+             '#[range=user|close#{window_id}] × #[norange]}#[default] }'
+             '#[nolist range=right bold fg=' + muted + '] + Project #[norange default]'
+             '#[range=user|panels fg=' + accent + ' bold] + Panel #[norange default]'
+             '#[range=user|saveLayout fg=' + muted + '] Save default #[norange default]'
+             '#[align=right]#{?#{>=:#{client_width},105},#{T:status-right},}')
+    # Open on release so the initiating click cannot dismiss the new menu.
+    # The launcher installs the legacy work-tabs press binding first.
+    for binding in tm('list-keys', '-T', 'root').splitlines():
+        if ' MouseDown1StatusLeft ' in binding and any(
+                name in binding for name in ('/work-tabs status ', '/work-spaces menu ')):
+            tm('unbind-key', '-n', 'MouseDown1StatusLeft')
+            break
+    tm('bind-key', '-n', 'MouseUp1StatusLeft', 'if-shell', '-F',
+       '#{==:#{session_name},work}',
+       f'run-shell -b "{SCRIPT} menu #{{mouse_x}} #{{client_name}} #{{window_index}}"')
+    tm('set', '-t', '=work:', 'status-format[0]', strip, ';',
+       'set', '-ut', '=work:', 'status-format[1]', ';',
+       'set', '-t', '=work:', 'status', 'on')
+    tm('bind-key', '-n', 'MouseDown1Status', 'if-shell', '-F',
+       '#{&&:#{==:#{session_name},work},#{m/r:^(close@[0-9]+|panels|saveLayout)$,#{mouse_status_range}}}',
+       f'run-shell -b "{SCRIPT} status #{{mouse_status_range}} #{{window_id}} #{{q:client_name}}"',
+       'select-window -t =')
+    tm('bind-key', '-n', 'MouseDown1StatusRight', 'if-shell', '-F',
+       '#{==:#{session_name},work}', f'run-shell -b "{SCRIPT} new"')
+
+def main_menu(x, client, index):
+    if int(x) >= 14:
+        win = tm('display', '-pt', '=work:' + index, '#{window_id}')
+        tm('run-shell', '-b', f'{SCRIPT.with_name("work-tabs")} --window {win} show')
+        return
+    panes = (f'run-shell -b "{SCRIPT.with_name("work-presets")} menu '
+             '#{pane_id} #{?@slot,#{@slot},-} #{q:client_name}"')
+    tmux_dropdown(client, 'MOZZI OS', [
+        ('File', 'f', f'run-shell -b "{SCRIPT} file #{{client_name}} {index}"', 'sub'),
+        *([('Panes', 'p', panes, 'sub')] if not PORTABLE and index == '0' and SCRIPT.with_name('work-presets').is_file() else [])], 0, 4)
+
+def file_menu(client, index):
+    # Save the Pi transcript on Home, or the focused terminal in a project.
+    command = ('work-tabs save 0' if index == '0'
+               else 'work-spaces snapshot #{pane_id}')
+    tmux_dropdown(client, 'File', [
+        ('Save', 's', 'run-shell -b "' + str(SCRIPT.parent) + '/' + command + ' #{client_name}"', '')],
+        0, 4)
+
+def snapshot(pane, client):
+    folder = Path.home() / 'Documents/tmux'
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        data = subprocess.check_output(['tmux', 'capture-pane', '-pJ', '-S', '-', '-t', pane])
+        prefix = datetime.now().strftime('workspace-%Y%m%d-%H%M%S-')
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=prefix, suffix='.txt',
+                                         delete=False) as output:
+            output.write(data)
+        message = 'Saved ' + output.name
+    except (OSError, subprocess.CalledProcessError) as error:
+        message = 'Save failed (' + str(error) + ')'
+    tm('display-message', *(['-c',client] if client else []), '-d', '5000', message)
+
+def close_workspace(target, client, confirmed=None):
+    # A window index may be reused while the confirmation is open.
+    if not re.fullmatch(r'close@[0-9]+', target):
+        return
+    win = target[5:]
+    if client not in tm('list-clients', '-t', '=work', '-F', '#{client_name}').splitlines():
+        return
+    active, index = tm('display', '-pt', '=work:', '#{window_id} #{window_index}').split()
+    if active != win or index == '0':
+        return
+    parks = ['work-tabs-' + win[1:], 'work-shell-tabs-' + win[1:]]
+    rows = tm('list-panes', '-aF', '#S #{window_id} #{pane_id}').splitlines()
+    members = [row.rsplit(' ', 1)[1] for row in rows
+               if row.startswith('work ' + win + ' ') or row.split(' ', 1)[0] in parks]
+    token = hashlib.sha256(' '.join(sorted(members)).encode()).hexdigest()
+    if confirmed is None:
+        tm('confirm-before', '-b', '-t', client, '-p',
+           'Close workspace ' + index + ' and stop all jobs, including parked tabs? (y/n)',
+           f'run-shell -b "{SCRIPT} close {target} #{{q:client_name}} {token}"')
+    elif confirmed == token:
+        tm('kill-window', '-t', win)
+        for park in parks:
+            if any(row.startswith(park + ' ') for row in rows):
+                tm('kill-session', '-t', '=' + park)
+    else:
+        tm('display-message', '-c', client, '-d', '2500', 'Tabs changed. Close cancelled.')
+
+
+def starter(home=False, standard=False):
+    # Build detached. Only the new window is eligible for rollback.
+    if home:
+        window, pane = tm('display','-pt',HOME,'#{window_id} #{pane_id}').split()
+    else:
+        window, pane = tm('new-window', '-dP', '-F', '#{window_id} #{pane_id}',
+                      '-t', '=work:', '-c', str(Path.home()), '-n', 'Starter').split()
+
+    def name(target, role, label):
+        tm('set', '-pt', target, '@role', role, ';',
+           'set', '-pt', target, '@workspace_label', label, ';',
+           'select-pane', '-t', target, '-T', label)
+
+    def split(parent, flags, size, role, label, *command):
+        child = tm('split-window', flags, '-F', '#{pane_id}', '-t', parent,
+                   '-l', str(size), '-c', str(Path.home()), *command)
+        name(child, role, label)
+        return child
+
+    try:
+        index, width, height = map(int, tm('display', '-pt', window,
+            '#{window_index} #{window_width} #{window_height}').split())
+        if not home:
+            tm('rename-window', '-t', window, 'Project ' + str(index))
+            tm('set', '-wt', window, '@mozzi_template', 'starter')
+            style(window)
+        name(pane, 'pi', 'Main' if PORTABLE else 'Pi')
+        template = None if home or standard else projects.load_default()
+        if template:
+            projects.restore(window, pane, str(Path.home()), template)
+        else:
+            if os.getenv('MOZZI_SIDEBAR') != '0' and width >= 85 and height >= 20:
+                split(pane, '-dhbP', min(41, max(22, width // 6)),
+                      'chats', 'Recent chats', str(SCRIPT.with_name('work-chats')))
+            if (PORTABLE or width < 125 or height < 36) and os.getenv('MOZZI_USAGE') != '0' and width >= 80 and height >= 16:
+                split(pane, '-dhP', min(52, max(26, width // 4)), 'stats', 'Usage',
+                      str(BIN/'work-widget'), 'stats')
+            elif not PORTABLE and width >= 125 and height >= 36:
+                # Split from the bottom up so each new panel has room to start.
+                panel = str(SCRIPT.with_name('work-panel'))
+                right = split(pane, '-dhP', min(68, max(34, width // 4)),
+                              'resources', 'Resources', panel, 'resources')
+                for role, title, fraction, command in [
+                    ('todo', 'Tasks', .32, [str(SCRIPT.with_name('work-todo'))]),
+                    ('tailscale', 'Network', .26, [str(SCRIPT.with_name('work-tailscale')), '--watch']),
+                    ('codex', 'Codex', .10, [panel, 'codex']),
+                    ('claude', 'Claude', .14, [panel, 'claude']),
+                ]:
+                    split(right, '-dvP', int(height * fraction), role, title, *command)
+            if home and width >= 114 and height >= 26:
+                lower = split(pane, '-dvP', max(6, height//4), 'left', 'Terminal 1')
+                split(lower, '-dhP', '50%', 'right', 'Terminal 2')
+                shell = split(pane, '-dhP', min(44, max(26, width//4)), 'shell', 'Shell')
+                upper = int(tm('display','-pt',shell,'#{pane_height}'))
+                for role, size in [('upload', max(4,upper//4)), ('preview',max(5,upper//3))]:
+                    split(shell, '-dvP', size, role, role.title(), str(BIN/'work-widget'), role)
+            elif height >= 12:
+                split(pane, '-dvP', '32%', 'shell', 'Shell')
+            for role in os.getenv('MOZZI_PANELS','').split(','):
+                projects.add(window, role)
+        if height >= 16:
+            subprocess.run([SCRIPT.with_name('work-tabs'), '--window', window, 'install'], check=True)
+        tm('select-pane', '-t', pane)
+    except (OSError, subprocess.CalledProcessError):
+        if home:
+            raise
+        tm('kill-window', '-t', window)
+        if not standard and projects.load_default():
+            tm('display-message', '-t', HOME, 'Saved layout unavailable. Using standard layout.')
+            return starter(standard=True)
+        tm('display-message', '-t', HOME, 'Could not create starter workspace')
+        raise
+    tm('select-window', '-t', window)
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['install']:
+        install()
+    elif sys.argv[1:2] == ['menu']:
+        main_menu(*sys.argv[2:])
+    elif sys.argv[1:2] == ['file']:
+        file_menu(*sys.argv[2:])
+    elif sys.argv[1:2] == ['snapshot']:
+        snapshot(*sys.argv[2:])
+    elif sys.argv[1:2] in (['confirm'], ['close']):
+        close_workspace(*sys.argv[2:])
+    elif sys.argv[1:] == ['init-home'] and PORTABLE:
+        starter(home=True)
+        install()
+    elif sys.argv[1:2] == ['status']:
+        action, window, client = sys.argv[2:]
+        if action == 'panels':
+            projects.menu(window, client)
+        elif action == 'saveLayout':
+            projects.save_default(window)
+        else:
+            close_workspace(action, client)
+    elif sys.argv[1:2] == ['panels']:
+        projects.menu(*sys.argv[2:])
+    elif sys.argv[1:2] == ['panel-add']:
+        projects.add(*sys.argv[2:])
+    elif sys.argv[1:2] == ['save-default']:
+        projects.save_default(sys.argv[2] if len(sys.argv)>2 else '=work:')
+    elif sys.argv[1:] == ['reset-default']:
+        projects.DEFAULT.unlink(missing_ok=True)
+        tm('display-message', 'New projects will use the standard layout')
+    elif sys.argv[1:] == ['new']:
+        starter()
+    elif sys.argv[1:] == ['theme']:
+        appearance()
+        for target in tm('list-windows', '-t', '=work', '-f',
+                         '#{==:#{@mozzi_template},starter}', '-F', '#{window_id}').splitlines():
+            style(target)
+    else:
+        sys.exit('Usage: work-spaces install|new|theme')

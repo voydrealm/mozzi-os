@@ -1,215 +1,95 @@
 #!/usr/bin/env python3
-"""Mozzi OS workspace strip and starter layout for the work session."""
+"""Start the shared workspace with portable providers on its own socket."""
+import os
 from pathlib import Path
-from datetime import datetime
-import tempfile
+import re
+import shutil
 import subprocess
 import sys
+import tomllib
 
-import os
-import shutil
-import time
-
-from desk import ROOT, SERVER, tm, info, layout, tab_action, close_project, widget, apply_settings
-
-HOME = '=work:0'
-STYLES = ('window-style', 'window-active-style', 'pane-border-style',
-          'pane-active-border-style', 'mode-style', 'pane-border-lines',
-          'pane-border-status', 'menu-style', 'menu-selected-style',
-          'menu-border-style')
-
-def style(window):
-    commands = []
-    for key in STYLES:
-        commands += ['set', '-wt', window, key, tm('show', '-wAv', '-t', HOME, key), ';']
-    commands += ['set', '-wt', window, 'pane-border-format',
-                 ' #[bold]#{?@workspace_label,#{@workspace_label},#{pane_current_command}}#[default] ']
-    tm(*commands)
-
-def appearance():
-    dark = tm('show', '-qAv', '-t', HOME, '@work_theme') == 'dark'
-    if dark:
-        bar, canvas, focused, line = '#191e28', '#10141c', '#151b25', '#697477'
-        ink, muted, accent, chip = '#e4eaf3', '#b5bfd0', '#68e1c1', '#283140'
-    else:
-        bar, canvas, focused, line = '#e6ecf2', '#f5f7fa', '#ffffff', '#808b91'
-        ink, muted, accent, chip = '#172539', '#43566c', '#006955', '#d5dfe9'
-    selected = f'bg={accent},fg={canvas},bold'
-    session = {
-        'status-style': f'bg={bar},fg={ink}',
-        'message-style': selected,
-        'message-command-style': selected,
-        'status-right': (f' #[fg={muted}]#H  ·  %a %d %b  '
-                         f'#[bg={chip},fg={accent},bold]  %H:%M  '),
-    }
-    window = {
-        'menu-style': f'bg={bar},fg={ink}',
-        'menu-border-style': f'fg={line},bg={bar}',
-        'menu-selected-style': selected,
-        'window-style': f'bg={canvas},fg={ink}',
-        'window-active-style': f'bg={focused},fg={ink}',
-        'pane-border-lines': 'heavy',
-        'pane-border-style': f'fg={line},bg={canvas}',
-        'pane-active-border-style': f'fg={accent},bg={canvas}',
-        'mode-style': f'bg={chip},fg={accent},bold',
-        'pane-border-format': (
-            '#{?pane_active,#[reverse bold] ● #{?@workspace_label,#{@workspace_label},#{pane_current_command}} ,'
-            f'#[fg={muted}] #{{?@workspace_label,#{{@workspace_label}},#{{pane_current_command}}}} }}#[default] '),
-    }
-    commands = []
-    for flag, options in (('-t', session), ('-wt', window)):
-        for key, value in options.items():
-            commands.extend(['set', flag, HOME, key, value, ';'])
-    tm(*commands[:-1])
-
-def install():
-    appearance()
-    # Native window ranges keep mouse selection and the context menu.
-    dark = '#{==:#{@work_theme},dark}'
-    muted = '#{?' + dark + ',#b5bfd0,#43566c}'
-    surface = '#{?' + dark + ',#283140,#d5dfe9}'
-    accent = '#{?' + dark + ',#68e1c1,#006955}'
-    inverse = '#{?' + dark + ',#10141c,#f5f7fa}'
-    label = ' #{?#{==:#{window_index},0},⌂  Home,▤  #{=18:window_name}} '
-    strip = ('#[align=left range=left bold fg=' + accent + ']  MOZZI OS ▾  #[norange default]'
-             '#{?#{@hide_chats},#[range=user|chats] ‹ Chats #[norange],}'
-             '#[list=on]#[list=left-marker]‹#[list=right-marker]›#[list=on]'
-             '#{W:#[range=window|#{window_index} fg=' + muted + ' bg=' + surface + ']'
-             ' ' + label + ' #[norange default] ,'
-             '#[range=window|#{window_index} list=focus bg=' + accent + ' fg=' + inverse + ' bold]'
-             ' ' + label + ' #[norange]#{?#{==:#{window_index},0},,'
-             '#[range=user|close#{window_id}] × #[norange]}#[default] }'
-             '#[nolist range=right bold fg=' + muted + '] + Project #[norange default]'
-             '#[range=user|panels fg=' + accent + ' bold] + Panel #[norange default]'
-             '#[range=user|saveLayout fg=' + muted + '] Save default #[norange default]'
-             '#[align=right]#{?#{>=:#{client_width},105},#{T:status-right},}')
-    tm('set', '-t', HOME, 'status-format[0]', strip)
-
-def snapshot(pane):
-    folder = Path.home() / 'Documents/tmux'
-    try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        data = subprocess.check_output(SERVER + ['capture-pane', '-pJ', '-S', '-', '-t', pane])
-        prefix = datetime.now().strftime('workspace-%Y%m%d-%H%M%S-')
-        with tempfile.NamedTemporaryFile(dir=folder, prefix=prefix, suffix='.txt',
-                                         delete=False) as output:
-            output.write(data)
-        message = 'Saved ' + output.name
-    except (OSError, subprocess.CalledProcessError) as error:
-        message = 'Save failed (' + str(error) + ')'
-    tm('display-message', '-d', '5000', message)
-
-def starter(upgrade=False, standard=False):
-    from projects import load_default, restore, root_folder
-    template = None if upgrade or standard else load_default()
-    folder = root_folder('=work:')
-    window, pane = tm('new-window', '-dP', '-F', '#{window_id} #{pane_id}',
-                      '-t', '=work:', '-c', folder, '-n', 'Starter').split()
-    try:
-        index = info(window, '#{window_index}')
-        tm('rename-window', '-t', window, 'Home' if upgrade else 'Project ' + index)
-        style(window)
-        if template:
-            restore(window, pane, folder, template)
-        else:
-            layout(window, pane, upgrade)
-    except (OSError, subprocess.CalledProcessError):
-        tm('kill-window', '-t', window)
-        if template:
-            starter(standard=True)
-            tm('display-message', 'Saved layout could not fit. Opened a standard project.')
-            return
-        raise
-    if upgrade:
-        tm('swap-window', '-d', '-s', window, '-t', HOME)
-        tm('rename-window', '-t', '=work:'+index, 'Previous Home')
-        install()
-    tm('select-window', '-t', window)
+ROOT = Path(__file__).resolve().parent
+BIN = ROOT/'bin'
+if not re.fullmatch(r'[a-zA-Z0-9_./+-]+', str(ROOT)):
+    sys.exit('Use a checkout path without spaces or shell punctuation.')
+sys.path.insert(0, str(BIN))
+os.environ.pop('TMUX', None)
+os.environ.pop('TMUX_PANE', None)
+server = ['tmux', '-L', 'mozzi-os', '-f', '/dev/null']
+env = dict(MOZZI_BIN=str(BIN), MOZZI_STATE=str(Path.home()/'.local/state/mozzi-os'),
+           WORK_SESSION='work')
+os.environ.update(env)
+from desk import tm
+import projects
 
 
-def panel():
-    while True:
-        w, h = os.get_terminal_size()
-        disk = shutil.disk_usage(Path.home())
-        lines = ['SYSTEM', '', 'Load · 1 / 5 / 15 min',
-                 '  '.join(f'{n:.1f}' for n in os.getloadavg()), '',
-                 'Home volume', f'{disk.free / 2**30:.1f} GiB free', '',
-                 'SHORTCUTS', '', 'F6      Menu', 'Ctrl-b d  Detach',
-                 'Ctrl-b ,  Rename', 'Ctrl-b [  Scroll', '', time.strftime('%H:%M:%S')]
-        print('\033[?25l\033[H' + ''.join(
-            f'\033[{n};1H\033[K ' + line[:max(0, w-2)]
-            for n, line in enumerate(lines[:h], 1)), end='', flush=True)
-        time.sleep(3)
+def settings():
+    config = {}
+    for name in ('defaults', 'local'):
+        path = ROOT/'config'/f'{name}.toml'
+        if name == 'defaults' or path.exists():
+            config.update(tomllib.loads(path.read_text()))
+    if (config['theme'] not in ('dark','light')
+            or not all(isinstance(config[k], bool) for k in ('usage','sidebar'))
+            or not isinstance(config['panels'], list)
+            or any(r not in {**projects.CARDS, **projects.TOOLS} for r in config['panels'])):
+        sys.exit('Invalid Mozzi configuration')
+    env.update(MOZZI_THEME=config['theme'], MOZZI_PANELS=','.join(config['panels']),
+               MOZZI_SIDEBAR=str(int(config['sidebar'])), MOZZI_USAGE=str(int(config['usage'])))
+    os.environ.update(env)
 
 
-def launch(detached):
-    os.environ['MOZZI_LAUNCHER'] = str(ROOT)
-    os.environ.pop('TMUX', None)
-    if subprocess.call(SERVER + ['has-session', '-t', '=work'],
-                       stderr=subprocess.DEVNULL):
+def run(name, *args):
+    subprocess.run([BIN/name, *args], check=True)
+
+
+def configure():
+    for key, value in env.items():
+        tm('set-environment', '-g', key, value)
+    source = (ROOT/'tmux.conf').read_text().replace('~/bin/',str(BIN)+'/').replace('$HOME/bin/',str(BIN)+'/')
+    source = source.replace(str(BIN)+'/work-upload --paste', str(ROOT)+'/mozzi image')
+    source += (ROOT/'portable.conf').read_text().replace('@BIN@',str(BIN))
+    subprocess.run(['tmux','source-file','-'], input=source, text=True, check=True)
+    run('work-theme')
+
+
+def main(args):
+    settings()
+    launch = args in ([], ['--detached'])
+    fresh = subprocess.call(server+['has-session','-t','=work'],stderr=subprocess.DEVNULL)
+    if fresh:
+        if not launch:
+            sys.exit('Start ./mozzi first')
         cols, rows = shutil.get_terminal_size((140, 40))
-        shell = tm('new-session', '-dP', '-F', '#{pane_id}', '-s', 'work',
-                   '-n', 'Home', '-x', str(cols), '-y', str(rows))
-        install()
-        layout(HOME, shell, True)
-    tm('set-environment', '-g', 'MOZZI_LAUNCHER', str(ROOT))
-    if info(HOME, '#{@dashboard}') != '1':
-        starter(upgrade=True)
-    if info(HOME, '#{@mozzi_defaults}') != '4':
-        apply_settings()
-        install()
-    if not detached:
-        os.execvp('tmux', SERVER + ['attach-session', '-t', '=work'])
+        subprocess.run(server+['new-session','-d','-s','work','-n','Home',
+                               '-x',str(cols),'-y',str(rows)],check=True)
+    socket = subprocess.check_output(server+['display','-pt','=work:0','#{socket_path}'],text=True).strip()
+    os.environ['TMUX'] = socket+',0,0'
+    if fresh:
+        configure()
+        run('work-spaces','init-home')
+        tm('set','-t','work:', '@shared_ui','1')
+    elif tm('show','-qvt','work:', '@shared_ui') != '1':
+        sys.exit('Older dashboard still running. Detach jobs safely or use a fresh TMUX_TMPDIR.')
+    if launch:
+        if not args:
+            os.environ.pop('TMUX')
+            os.execvp('tmux',server+['attach-session','-t','=work'])
+    elif args == ['settings']:
+        configure()
+        run('work-spaces','install')
+    elif args == ['theme']:
+        run('work-theme','toggle')
+    elif args[:1] == ['image']:
+        from clipboard import paste_image
+        paste_image(*args[1:])
+    elif args[:1] == ['save']:
+        run('work-spaces','snapshot',args[1],'')
+    elif args[0] in ('new','save-default','reset-default','panels','panel-add'):
+        run('work-spaces',*args)
+    else:
+        sys.exit('Usage: ./mozzi [--detached | settings | theme | new | save-default | reset-default]')
 
 
 if __name__ == '__main__':
-    args = sys.argv[1:]
-    if args in ([], ['--detached']):
-        launch(bool(args))
-    elif args[:1] in (['panels'], ['panel-add'], ['save-default'], ['reset-default']):
-        import projects
-        if args[0] == 'panels':
-            projects.menu(*args[1:])
-        elif args[0] == 'panel-add':
-            projects.add(*args[1:])
-        elif args[0] == 'save-default':
-            projects.save_default(args[1] if len(args)>1 else '=work:')
-        else:
-            projects.DEFAULT.unlink(missing_ok=True)
-            tm('display-message', 'New projects will use the standard layout')
-    elif args == ['settings']:
-        apply_settings()
-        install()
-    elif args[:1] == ['chats']:
-        from desk import toggle_chats
-        toggle_chats(args[1])
-    elif args[:1] in (['clipboard'], ['image']):
-        from clipboard import copy_text, paste_image
-        if args[0] == 'clipboard':
-            copy_text(args[1])
-        else:
-            paste_image(*args[1:])
-    elif args[:1] == ['widget']:
-        from widgets import Panel
-        Panel(args[1]).run()
-    elif args[:1] == ['tab']:
-        tab_action(*args[1:])
-    elif args[:1] == ['close']:
-        close_project(*args[1:])
-    elif args[:1] == ['add'] and args[2] in ('files', 'preview', 'upload'):
-        widget(args[1], 'v', '40%', args[2], args[2].title())
-    elif args == ['panel']:
-        panel()
-    elif args == ['new']:
-        starter()
-    elif args == ['theme']:
-        current = tm('show', '-qAv', '-t', HOME, '@work_theme')
-        tm('set', '-t', HOME, '@work_theme', 'light' if current == 'dark' else 'dark')
-        appearance()
-        for window in tm('list-windows', '-t', '=work', '-F', '#{window_id}').splitlines():
-            if tm('display', '-pt', window, '#{window_index}') != '0':
-                style(window)
-    elif len(args) == 2 and args[0] == 'save':
-        snapshot(args[1])
-    else:
-        sys.exit('Usage: ./mozzi [--detached | new | theme | save PANE]')
+    main(sys.argv[1:])

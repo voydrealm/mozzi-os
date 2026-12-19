@@ -7,21 +7,11 @@ import subprocess
 import tempfile
 import uuid
 
-from desk import info, tm, SERVER
+from desk import info, tm
 
 
 def notice(client, message):
     tm('display-message', '-c', client, '-d', '3500', message)
-
-
-def copy_text(client):
-    data = subprocess.run(SERVER+['save-buffer', '-'], capture_output=True).stdout
-    if not data or len(data) > 74000 or b'\0' in data:
-        notice(client, 'Copy requires a text selection of 1–74000 bytes')
-        return
-    name = 'copy-'+uuid.uuid4().hex
-    subprocess.run(SERVER+['load-buffer','-w','-t',client,'-b',name,'-'], input=data, check=True)
-    tm('delete-buffer', '-b', name)
 
 
 def paste_image(pane, client):

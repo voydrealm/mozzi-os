@@ -2,15 +2,10 @@
 import json
 import os
 from pathlib import Path
-import re
-import sqlite3
 import time
-from contextlib import closing
 
 HOME = Path.home()
 CODEX = Path(os.environ.get('CODEX_HOME', HOME/'.codex'))
-CLAUDE = Path(os.environ.get('CLAUDE_CONFIG_DIR', HOME/'.claude'))
-ID = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
 
 
 def tail(path, size=1024*1024):
@@ -28,33 +23,6 @@ def rows(path, key):
                     yield row
             except (ValueError, UnicodeError):
                 continue
-
-
-def recent():
-    # Same two indexes as the Pi sidebar. Never write to a CLI database.
-    chats = {}
-    try:
-        db = CODEX/'state_5.sqlite'
-        with closing(sqlite3.connect(db.absolute().as_uri()+'?mode=ro', uri=True, timeout=.15)) as con:
-            fields = {row[1] for row in con.execute('pragma table_info(threads)')}
-            title = "coalesce(nullif(name,''),title)" if 'name' in fields else 'title'
-            for sid, stamp, label, cwd, path in con.execute(
-                    f"select id,updated_at,{title},cwd,rollout_path from threads "
-                    "where archived=0 and source in ('cli','vscode') order by updated_at desc limit 60"):
-                if ID.fullmatch(sid or '') and path and Path(path).is_file():
-                    chats[sid] = (stamp or 0, 'codex', label or 'Untitled', cwd, sid)
-    except (sqlite3.Error, OSError, TypeError):
-        pass
-    try:
-        files = {p.stem:p for p in (CLAUDE/'projects').glob('*/*.jsonl')}
-        for row in rows(CLAUDE/'history.jsonl', b'sessionId'):
-            sid = row.get('sessionId')
-            title = str(row.get('display') or '').strip()
-            if isinstance(sid,str) and ID.fullmatch(sid) and sid in files and title and not title.startswith('/'):
-                chats[sid] = (files[sid].stat().st_mtime, 'claude', title, row.get('project'), sid)
-    except OSError:
-        pass
-    return sorted(chats.values(), key=lambda item:item[0], reverse=True)[:60]
 
 
 def codex_usage():

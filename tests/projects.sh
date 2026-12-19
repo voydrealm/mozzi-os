@@ -1,13 +1,15 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+tests=$PWD/tests
+[ -x ./mozzi ] || cd ..
 app=$PWD/mozzi
 export HOME="$(mktemp -d)" SHELL=/bin/bash
 export TMUX_TMPDIR="$HOME"
 unset TMUX TMUX_PANE CODEX_HOME CLAUDE_CONFIG_DIR
 t(){ tmux -L mozzi-os "$@"; }
 trap 't kill-server 2>/dev/null || true; rm -rf "$HOME"' EXIT
-python3 tests/fixtures.py "$HOME"
+python3 "$tests/fixtures.py" "$HOME"
 mkdir "$HOME/bin"
 cat >"$HOME/bin/tailscale" <<'FAKE'
 #!/bin/sh
@@ -32,7 +34,7 @@ t capture-pane -pt "$(role work:0 git)" | grep example
 t capture-pane -pt "$(role work:0 tailscale)" | grep 'Serve :443'
 t capture-pane -pt "$(role work:0 claude)" | grep '26%'
 t capture-pane -pt "$(role work:0 codex)" | grep '25%'
-t resize-pane -t "$(role work:0 nav)" -x 23
+t resize-pane -t "$(role work:0 chats)" -x 23
 t split-window -dh -t "$(role work:0 left)"
 "$app" save-default
 config="$HOME/.local/state/mozzi-os/default-project.json"
@@ -54,5 +56,5 @@ COLUMNS=160 LINES=48 "$app" --detached
 geometry work:1 | diff -u "$HOME/before" -
 "$app" reset-default
 "$app" new
-test "$(t list-panes -t work:2|wc -l)" -eq 6
+test "$(t list-panes -t work:2|wc -l)" -eq 7
 echo 'Project tests passed'

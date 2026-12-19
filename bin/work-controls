@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Navigation above Recent Chats."""
+import os, re, select, shutil, subprocess, termios, tty
+from pathlib import Path
+from desk import BIN, STATE as WORK_STATE
+from work_ui import Screen
+
+THEME = WORK_STATE/'theme'
+NAV = [('⌂','Home','pi'),('▤','Workspaces','workspaces'),('✦','Agents','agents'),('☑','Tasks','todo'),
+       ('▧','Media','media'),('▤','Storage','storage'),('◎','Network','tailscale'),
+       ('⚙','Settings','settings')]
+
+def rows(page):
+    if not page:
+        return NAV
+    items = [('‹','Back','back')]
+    if page.startswith('workspaces'):
+        windows = subprocess.check_output(['tmux', 'list-windows', '-t', '=work',
+            '-F', '#{window_id} #{window_index} #{window_active} #{window_name}'], text=True)
+        items.append(('+', 'New project', 'create'))
+        offset = int(page.partition(':')[2] or 0)
+        size = max(1, os.get_terminal_size().lines - 4)
+        rows = windows.splitlines()
+        if offset:
+            items.append(('↑', 'Previous', 'workspaces:' + str(max(0, offset-size))))
+        for line in rows[offset:offset+size]:
+            win, index, active, name = line.split(' ', 3)
+            label = 'Home' if index == '0' else ''.join(c for c in name if c.isprintable())
+            items.append(('●' if active == '1' else '○', label, 'switch:' + win))
+        if offset + size < len(rows):
+            items.append(('↓', 'More', 'workspaces:' + str(offset+size)))
+    elif page == 'agents':
+        items += [('+','New agent','agent'),('+','New shell','new'),
+                  ('✦','Current agent','pi'),('›','Current shell','shell')]
+    elif page == 'settings':
+        dark = (THEME.read_text().strip() if THEME.exists() else os.getenv('MOZZI_THEME')) == 'dark'
+        items += [('◐','Light mode' if dark else 'Dark mode','theme'),
+                  ('↔','Fit layout','fit')]
+    elif page == 'media':
+        items += [('▧','Image preview','preview'),('↑','Upload','upload')]
+    elif page == 'storage':
+        total,used,free = shutil.disk_usage(Path.home())
+        items += [('▤','Home filesystem',None)]
+        for label,n in [('Used',used),('Free',free),('Total',total)]:
+            items.append((' ',f'{label}  {n/2**30:.1f} GiB',None))
+    return items
+
+def run(*args):
+    subprocess.run(args, stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL)
+
+def activate(action):
+    if action.startswith('workspaces'):
+        return action
+    if action == 'create':
+        run(BIN/'work-spaces', 'new')
+        return None
+    if action.startswith('switch:'):
+        run('tmux', 'select-window', '-t', action.split(':')[1])
+        return None
+    if action in ('agents','media','storage','settings'):
+        return action
+    if action == 'theme':
+        run(BIN/'work-theme','toggle')
+        run(BIN/'work-tabs','refresh')
+    elif action == 'fit':
+        index = subprocess.check_output(['tmux', 'display', '-pt', os.environ['TMUX_PANE'],
+                                         '#{window_index}'], text=True).strip()
+        if index == '0' and not os.getenv('MOZZI_BIN'):
+            run(BIN/'work-layout')
+        else:
+            run(BIN/'work-tabs', 'refresh')
+    elif action in ('agent','new'):
+        run(BIN/'work-tabs','pi' if action=='agent' else 'shell',action)
+    elif action != 'back':
+        panes = subprocess.check_output(['tmux','list-panes','-t',os.environ['TMUX_PANE'],
+                                         '-F','#{@role}:#{pane_id}'],text=True)
+        target = dict(line.split(':',1) for line in panes.splitlines()).get(action)
+        if os.getenv('MOZZI_BIN'):
+            if action == 'todo':
+                target = dict(line.split(':',1) for line in panes.splitlines()).get('stats')
+            if not target and action in ('preview','upload','tailscale'):
+                from projects import add
+                add(os.environ['TMUX_PANE'], action)
+                return
+        if target:
+            run('tmux','select-pane','-t',target)
+        else:
+            run('tmux','display-message','Pane unavailable')
+    return None
+
+def main():
+    screen = Screen()
+    page, buf = None, b''
+    while True:
+        width = os.get_terminal_size().columns
+        entries = rows(page)
+        lines = [f'  {icon} {label}'[:width] for icon,label,_ in entries]
+        hide = ' ‹ Hide ' if width >= 18 else ' ‹ '
+        start = max(0,width-len(hide)-1)
+        lines[0] = (lines[0][:start].ljust(start) +
+                    '\033[1;38;5;17;48;5;153m'+hide[:width]+'\033[0m')
+        screen.draw(lines)
+        if not select.select([0],[],[],.5)[0]:
+            continue
+        buf = (buf+os.read(0,1024))[-1024:]
+        if buf in (b'\033',b'q'):
+            page,buf = None,b''
+        while (m := re.search(rb'\033\[<(\d+);(\d+);(\d+)([Mm])',buf)):
+            buf = buf[m.end():]
+            if m[4]!=b'M':
+                continue
+            index = int(m[3])-1
+            if m[1]==b'0' and 0 <= index < len(entries):
+                if index == 0 and start < int(m[2]) <= start+len(hide):
+                    run('tmux','run-shell','-b','-t',os.environ['TMUX_PANE'],
+                        str(BIN/'work-tabs')+' --window #{window_id} hide')
+                    continue
+                action = entries[index][2]
+                if action:
+                    page = activate(action)
+            else:
+                page = None
+
+if __name__=='__main__':
+    saved = termios.tcgetattr(0)
+    try:
+        tty.setcbreak(0)
+        print('\033[?1049h\033[?1000h\033[?1006h',end='',flush=True)
+        main()
+    finally:
+        termios.tcsetattr(0,termios.TCSANOW,saved)
+        print('\033[?1006l\033[?1000l\033[?1049l',end='',flush=True)
