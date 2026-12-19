@@ -1,44 +1,14 @@
 <h1 align="center">⌂ &nbsp; Mozzi OS</h1>
 
-<p align="center"><strong>A tmux workspace for Linux, with a Home dashboard and a tab for every project.</strong></p>
+<p align="center">A mouse-friendly tmux dashboard for Linux. Keep terminals, files, tasks and system activity in one workspace.</p>
 
-<p align="center">
-  <a href="#pi-workspace">Pi workspace</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#open-a-project">Project tabs</a> ·
-  <a href="#menu-shortcuts">Shortcuts</a> ·
-  <a href="#leave-and-return">Session controls</a>
-</p>
+[![Home in dark mode with navigation, two tab groups, preview, upload, two lower shells and system overview](docs/home.png)](docs/home.png)
 
-## Pi workspace
-
-[![Full Mozzi OS dashboard with a vertical chat sidebar, central workspace, preview and upload panes, two bottom terminals and a right status column](docs/pi-home.png)](docs/pi-home.png)
-
-*Full Raspberry Pi setup with demo data. Click the screenshot to see all 15 panes at full size.*
-
-| Area | What’s on screen |
-| --- | --- |
-| Left sidebar | Workspace controls and a vertical chat list |
-| Center | Agent tabs above the main workspace |
-| Beside the workspace | A tabbed shell, image preview and upload area |
-| Bottom row | Two side-by-side terminals |
-| Right sidebar | System resources, Claude and Codex usage, network status and tasks |
-
-### Pane controls
-
-The Pi edition’s **F6** menu lets you add a shell, file explorer, image preview or upload pane to either row.
-
-[![Pi workspace with the F6 pane picker open for the top and bottom rows](docs/pi-menu.png)](docs/pi-menu.png)
-
-Both screenshots use local shells in place of remote devices and placeholders for the right-hand status panels. No accounts are connected.
-
-## Portable edition
-
-The public launcher opens a smaller layout with local shells, a system monitor and project tabs. The Pi sidebars and pane picker shown above are not included.
+*Public build at 144 × 39. Screenshots use a temporary home directory and sample storage and network totals.*
 
 ## Quick start
 
-Use a UTF-8 terminal with **Python 3.9+** and **tmux 3.5a or newer**. Python’s standard library is enough.
+Use a UTF-8 terminal with Python 3.9+ and tmux 3.5a or newer. Open a terminal at least **114 columns wide and 26 rows tall** for the full Home layout.
 
 ```sh
 git clone https://github.com/voydrealm/mozzi-os.git
@@ -46,43 +16,61 @@ cd mozzi-os
 ./mozzi
 ```
 
-Mozzi OS runs on its own `mozzi-os` tmux socket using the included `mozzi.conf`. Your usual tmux server and configuration stay untouched. Keep the checkout in place while the workspace runs.
+The launcher uses a dedicated `mozzi-os` tmux socket and the included `mozzi.conf`. Keep the checkout in place while it runs. The first launch after upgrading the old portable edition moves your existing Home window to **Previous Home** with its processes intact.
 
-Home opens in the directory where you launch Mozzi OS. On first launch, a terminal at least 16 rows tall gets a lower shell. At 100 columns by 22 rows or larger, Home also shows system load and free disk space.
+## Home
 
-![Empty Home dashboard in dark mode with two shells and a system monitor](docs/home.png)
-
-## Open a project
-
-Click **+ Workspace** to open two shells in the focused pane’s directory. Try running a development server in one and tests in the other.
-
-![An empty project tab in light mode with two stacked shells](docs/project-light.png)
-
-Click a tab to switch projects. Press **Ctrl-b** then **,** to rename the current project. Keep Home at window 0.
-
-## Menu shortcuts
-
-Click **MOZZI OS** or press **F6**. Choose an action with the mouse, use the arrow keys and **Enter**, or press a shortcut while the menu is open.
-
-![Home with the F6 menu open](docs/home-dark.png)
-
-| Key | Action |
+| Area | How to use it |
 | --- | --- |
-| `h` | Return to Home |
-| `n` | Open a new workspace |
+| Navigation | Switch workspaces, open file tools, toggle the theme, jump to a running tab or preview a saved transcript. |
+| Main and Shell | Click **+** for another terminal in that group. Click a tab to switch back. Double-click a tab to rename it. |
+| Preview and Upload | Click the prompt, paste a local path and press Enter. Upload copies the file into `~/Uploads` and preserves existing files. Preview reads text files and supports PNG and JPEG when ImageMagick’s `convert` is installed. |
+| Bottom row | Use two independent local shells for logs, tests or other commands. |
+| Overview | Watch CPU, RAM, disk and network counters. Click **+ Add** to enter a task, then click a task to toggle completion. Tasks live in `~/.local/state/mozzi-os/tasks`. |
+
+Click **Files** to browse the current workspace. Click a folder to enter it, use **←** to go up, and press **s** to open a Shell tab there. Press **q** in a file tool to close it. When connected over SSH, paths refer to files on the Linux host.
+
+If Claude or Codex is installed on the host, its **Start** button opens the CLI in a new Main tab. Each CLI handles its own authentication. Mozzi OS itself needs no account.
+
+The layout adapts at creation. Navigation appears at 80 × 17, Overview at 105 × 21, and the full Home layout at 114 × 26. Narrower terminals prioritize shell space.
+
+## Project workspaces
+
+Click **+ Workspace** to open a project in the focused pane’s directory. Projects have their own Main and Shell tabs. Press **Ctrl-b** then **,** to rename a project.
+
+![Project in light mode with stacked tab groups and both sidebars](docs/project-light.png)
+
+Switch workspaces using the top bar or the left sidebar. Inactive tabs keep running in detached tmux sessions. The active tab’s **×** confirms before stopping that tab. The project’s **×** confirms before closing all its jobs, including parked tabs. Home stays at window 0.
+
+## Shortcuts
+
+Press **F5** for a Main tab, **Shift+F5** for a Shell tab, or **F6** for the menu. You can also click **MOZZI OS**.
+
+![F6 menu over the public dashboard](docs/home-dark.png)
+
+| Menu key | Action |
+| --- | --- |
+| `h` / `n` | Home / new workspace |
+| `m` / `b` | Main tab / Shell tab |
+| `f` / `p` / `u` | File explorer / preview / upload |
 | `v` / `r` | Split below / to the right |
-| `s` | Save the focused pane’s scrollback to a new file in `~/Documents/tmux/` |
-| `t` | Toggle light and dark themes across all tabs |
-| `Esc` | Close the menu |
+| `s` | Save focused scrollback in `~/Documents/tmux/` |
+| `t` | Toggle light and dark themes |
+| `Esc` | Dismiss the menu |
+
+Drag a border to resize a pane. Dragging over empty terminal space leaves copy mode off. Double-click a word or triple-click a line to copy it. Terminal applications with their own mouse support keep receiving mouse events.
+
+- **F7** sends the latest tmux text buffer to the attached terminal using OSC 52. Clipboard support depends on your terminal.
+- **F8** saves a PNG from the Linux desktop clipboard to `~/Uploads` and pastes its path at a supported shell or agent prompt. This requires `wl-paste` or `xclip` and access to that desktop. Over SSH it cannot read your Windows clipboard.
 
 Review transcripts before sharing. They may contain sensitive terminal output.
 
 ## Leave and return
 
-- **Detach** with **Ctrl-b** then **d**. Your programs keep running. Run `./mozzi` again to reattach.
-- **Close one shell** by typing `exit`.
-- **Stop the entire workspace** with `tmux -L mozzi-os kill-server`. Save your work and stop your jobs first. This closes every tab and pane on the Mozzi OS server.
+Press **Ctrl-b** then **d** to detach. Run `./mozzi` again to reattach. If you exit a tab’s shell, click its tab to start it again.
+
+To end the entire workspace, save your work and stop your jobs first. Running `tmux -L mozzi-os kill-server` ends all sessions on that socket.
 
 ## Test
 
-Run `./tests/smoke.sh` to check Home, project creation, theme switching, transcript saving, and reattachment. The test uses temporary home and socket directories and removes them on exit.
+Run `python3 tests/mouse.py` to check selection, dragging and tab renaming. Run `./tests/smoke.sh` to exercise startup, tabs, local uploads, preview, tasks, a simulated CLI, project creation, themes, transcript saving, reattachment and migration on disposable sockets.

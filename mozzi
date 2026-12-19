@@ -10,8 +10,7 @@ import os
 import shutil
 import time
 
-ROOT = Path(__file__).resolve()
-SERVER = ['tmux', '-L', 'mozzi-os', '-f', str(ROOT.with_name('mozzi.conf'))]
+from desk import ROOT, SERVER, tm, info, layout, tab_action, close_project, widget, apply_settings
 
 HOME = '=work:0'
 STYLES = ('window-style', 'window-active-style', 'pane-border-style',
@@ -19,15 +18,12 @@ STYLES = ('window-style', 'window-active-style', 'pane-border-style',
           'pane-border-status', 'menu-style', 'menu-selected-style',
           'menu-border-style')
 
-def tm(*args):
-    return subprocess.check_output(SERVER + list(args), text=True).rstrip('\n')
-
 def style(window):
     commands = []
     for key in STYLES:
         commands += ['set', '-wt', window, key, tm('show', '-wAv', '-t', HOME, key), ';']
     commands += ['set', '-wt', window, 'pane-border-format',
-                 ' #[bold]#{@workspace_label}#[default] ']
+                 ' #[bold]#{?@workspace_label,#{@workspace_label},#{pane_current_command}}#[default] ']
     tm(*commands)
 
 def appearance():
@@ -57,8 +53,8 @@ def appearance():
         'pane-active-border-style': f'fg={accent},bg={canvas}',
         'mode-style': f'bg={chip},fg={accent},bold',
         'pane-border-format': (
-            '#{?pane_active,#[reverse bold] ● #{@workspace_label} ,'
-            f'#[fg={muted}] #{{pane_title}} }}#[default] '),
+            '#{?pane_active,#[reverse bold] ● #{?@workspace_label,#{@workspace_label},#{pane_current_command}} ,'
+            f'#[fg={muted}] #{{?@workspace_label,#{{@workspace_label}},#{{pane_current_command}}}} }}#[default] '),
     }
     commands = []
     for flag, options in (('-t', session), ('-wt', window)):
@@ -80,7 +76,8 @@ def install():
              '#{W:#[range=window|#{window_index} fg=' + muted + ' bg=' + surface + ']'
              ' ' + label + ' #[norange default] ,'
              '#[range=window|#{window_index} list=focus bg=' + accent + ' fg=' + inverse + ' bold]'
-             ' ' + label + ' #[norange default] }'
+             ' ' + label + ' #[norange]#{?#{==:#{window_index},0},,'
+             '#[range=user|close#{window_id}] × #[norange]}#[default] }'
              '#[nolist range=right bold fg=' + muted + '] + Workspace #[norange default]'
              '#[align=right]#{?#{>=:#{client_width},105},#{T:status-right},}')
     tm('set', '-t', HOME, 'status-format[0]', strip)
@@ -99,23 +96,22 @@ def snapshot(pane):
         message = 'Save failed (' + str(error) + ')'
     tm('display-message', '-d', '5000', message)
 
-def starter():
-    # Create detached so a partially built layout never takes focus.
+def starter(upgrade=False):
+    folder = info('=work:', '#{pane_current_path}')
     window, pane = tm('new-window', '-dP', '-F', '#{window_id} #{pane_id}',
-                      '-t', '=work:', '-c', tm('display', '-p', '#{pane_current_path}'), '-n', 'Starter').split()
+                      '-t', '=work:', '-c', folder, '-n', 'Starter').split()
     try:
-        index = tm('display', '-pt', window, '#{window_index}')
-        tm('rename-window', '-t', window, 'Project ' + index)
-        tm('set', '-wt', window, '@mozzi_template', 'starter')
-        tm('set', '-pt', pane, '@workspace_label', 'Workspace')
+        index = info(window, '#{window_index}')
+        tm('rename-window', '-t', window, 'Home' if upgrade else 'Project ' + index)
         style(window)
-        terminal = tm('split-window', '-dvP', '-F', '#{pane_id}', '-t', pane,
-                      '-l', '27%', '-c', '#{pane_current_path}')
-        tm('set', '-pt', terminal, '@workspace_label', 'Terminal')
-    except subprocess.CalledProcessError:
+        layout(window, pane, upgrade)
+    except (OSError, subprocess.CalledProcessError):
         tm('kill-window', '-t', window)
-        tm('display-message', '-t', HOME, 'Could not create starter workspace')
         raise
+    if upgrade:
+        tm('swap-window', '-d', '-s', window, '-t', HOME)
+        tm('rename-window', '-t', '=work:'+index, 'Previous Home')
+        install()
     tm('select-window', '-t', window)
 
 
@@ -142,16 +138,13 @@ def launch(detached):
         cols, rows = shutil.get_terminal_size((140, 40))
         shell = tm('new-session', '-dP', '-F', '#{pane_id}', '-s', 'work',
                    '-n', 'Home', '-x', str(cols), '-y', str(rows))
-        tm('set', '-pt', shell, '@workspace_label', 'Workspace')
         install()
-        if cols >= 100 and rows >= 22:
-            side = tm('split-window', '-dhP', '-F', '#{pane_id}', '-t', shell,
-                      '-l', '25', '"$MOZZI_LAUNCHER" panel')
-            tm('set', '-pt', side, '@workspace_label', 'Resources')
-        if rows >= 16:
-            lower = tm('split-window', '-dvP', '-F', '#{pane_id}', '-t', shell, '-l', '28%')
-            tm('set', '-pt', lower, '@workspace_label', 'Terminal')
+        layout(HOME, shell, True)
     tm('set-environment', '-g', 'MOZZI_LAUNCHER', str(ROOT))
+    if info(HOME, '#{@dashboard}') != '1':
+        starter(upgrade=True)
+    if info(HOME, '#{@mozzi_defaults}') != '2':
+        apply_settings()
     if not detached:
         os.execvp('tmux', SERVER + ['attach-session', '-t', '=work'])
 
@@ -160,6 +153,23 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if args in ([], ['--detached']):
         launch(bool(args))
+    elif args == ['settings']:
+        apply_settings()
+    elif args[:1] in (['clipboard'], ['image']):
+        from clipboard import copy_text, paste_image
+        if args[0] == 'clipboard':
+            copy_text(args[1])
+        else:
+            paste_image(*args[1:])
+    elif args[:1] == ['widget']:
+        from widgets import Panel
+        Panel(args[1]).run()
+    elif args[:1] == ['tab']:
+        tab_action(*args[1:])
+    elif args[:1] == ['close']:
+        close_project(*args[1:])
+    elif args[:1] == ['add'] and args[2] in ('files', 'preview', 'upload'):
+        widget(args[1], 'v', '40%', args[2], args[2].title())
     elif args == ['panel']:
         panel()
     elif args == ['new']:
