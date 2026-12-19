@@ -74,6 +74,8 @@ class Panel:
         self.cache = None
         self.last = []
         self.last_cpu = (0, 0)
+        self.refresh_at = 0
+        self.chat_page = 0
 
     def line(self, text='', fn=None, style='plain'):
         self.lines.append(self.paint(style) + fit(' '+clean(text), self.w-1))
@@ -152,25 +154,69 @@ class Panel:
         self.lines.append(text)
         self.keys = {'+': lambda: action('new'), 'r': rename}
 
+    def hide(self):
+        tm('set', '-wt', self.win, '@nav_width', str(self.w), ';',
+           'set', '-wt', self.win, '@hide_chats', '1')
+        sys.exit(0)
+
+    def resume(self, chat):
+        _, tool, title, cwd, sid = chat
+        if not shutil.which(tool):
+            self.note = tool.title()+' unavailable'
+            return
+        if not cwd or not Path(cwd).is_dir():
+            self.note = 'Folder unavailable'
+            return
+        tab_action(self.win, 'main', tool, directory=cwd, resume=sid)
+
     def nav(self):
-        self.line('WORKSPACES', style='accent')
-        self.line('＋ New workspace', lambda: subprocess.run([ROOT,'new']))
+        from activity import recent
+        if info(self.win, '#{@hide_chats}') == '1':
+            self.hide()
+        self.line('PROJECTS'+' ‹ Hide'.rjust(max(7,self.w-11)), self.hide, 'accent')
+        self.line('＋ New project', lambda: subprocess.run([ROOT,'new']))
         windows = tm('list-windows','-t','=work','-F','#{window_id} #{window_index} #{window_name}')
         entries = windows.splitlines()
-        limit = max(2, self.h//3)
+        limit = max(2, self.h//5)
+        if self.offset >= len(entries):
+            self.offset = 0
         for row in entries[self.offset:self.offset+limit]:
             win, index, name = row.split(' ',2)
             self.line(('● ' if win == self.win else '  ')+('Home' if index=='0' else name),
                       lambda w=win: tm('select-window','-t',w),
                       'active' if win == self.win else 'plain')
         if len(entries)>limit:
-            self.line('More  ›', lambda: setattr(self,'offset',(self.offset+limit)%len(entries)))
+            self.line('More  ›', lambda: setattr(self,'offset',0 if self.offset+limit >= len(entries) else self.offset+limit))
+        if self.h >= 20:
+            self.line()
+            self.line('▤ Files',lambda: self.add('files'))
+            self.line('↑ Upload',lambda: self.add('upload'))
+            self.line('▧ Preview',lambda: self.add('preview'))
+            self.line('◐ Switch theme',lambda: subprocess.run([ROOT,'theme']))
+        if time.monotonic() >= self.refresh_at:
+            self.chats = recent()
+            self.refresh_at = time.monotonic()+6
         self.line()
-        self.line('TOOLS',style='accent')
-        self.line('▤ Files',lambda: self.add('files'))
-        self.line('↑ Upload',lambda: self.add('upload'))
-        self.line('▧ Preview',lambda: self.add('preview'))
-        self.line('◐ Switch theme',lambda: subprocess.run([ROOT,'theme']))
+        self.line('RECENT CHATS',style='accent')
+        if self.note:
+            self.line(self.note,style='warn')
+        count = max(1,(self.h-len(self.lines)-4)//2)
+        if self.chat_page >= len(self.chats):
+            self.chat_page = 0
+        for chat in self.chats[self.chat_page:self.chat_page+count]:
+            stamp, tool, title, _, _ = chat
+            age = max(0,int(time.time()-stamp))
+            elapsed = 'now' if age<60 else f'{age//60}m' if age<3600 else f'{age//3600}h' if age<86400 else f'{age//86400}d'
+            def choose(chat=chat):
+                self.resume(chat)
+            self.line(title,choose)
+            self.line(f'{tool.title()} · {elapsed}',choose,'muted')
+        if not self.chats:
+            self.line('No local chats',style='muted')
+        if len(self.chats)>count:
+            start = self.chat_page+count
+            self.line('More chats ›' if start<len(self.chats) else '‹ First chats',
+                      lambda:setattr(self,'chat_page',start))
         self.line()
         self.line('OPEN TABS',style='accent')
         for role in ('main','shell'):
@@ -215,15 +261,24 @@ class Panel:
             fill = round(width*ratio)
             self.line(f'{label:4} '+ '━'*fill + '┄'*(width-fill)+f' {ratio:3.0%}',
                       style='warn' if ratio>.85 else 'plain')
-        self.line(f'{disk.free/2**30:.1f} GiB free',style='muted')
-        self.line()
-        self.line('LOCAL TOOLS',style='accent')
-        for tool in ('claude','codex'):
+        if self.h >= 16:
+            self.line(f'{disk.free/2**30:.1f} GiB free',style='muted')
+            self.line()
+        from activity import usage
+        if time.monotonic() >= self.refresh_at:
+            self.metrics = {tool:usage(tool) for tool in ('claude','codex')}
+            self.refresh_at = time.monotonic()+8
+        for tool, (limits, context, age) in self.metrics.items():
             available = shutil.which(tool)
-            self.line(('＋ Start '+tool.title()) if available else tool.title()+' · unavailable',
-                      (lambda name=tool:tab_action(self.win,'main',name)) if available else None,
-                      style='plain' if available else 'muted')
-        self.line()
+            title = tool.upper()+('  +' if available else '')
+            self.line(title+' · '+age,
+                      (lambda name=tool:tab_action(self.win,'main',name)) if available else None, 'accent')
+            self.line(limits)
+            self.line(context)
+            if self.h >= 24:
+                self.line()
+        if self.h < 20:
+            return
         self.line('NETWORK',style='accent')
         interfaces = sorted(Path('/sys/class/net').glob('*/operstate'))
         links = [s for s in interfaces if s.parent.name != 'lo']

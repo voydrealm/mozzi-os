@@ -4,7 +4,7 @@
 
 [![Home in dark mode with navigation, two tab groups, preview, upload, two lower shells and system overview](docs/home.png)](docs/home.png)
 
-*Public build at 144 × 39. Screenshots use a temporary home directory and sample storage and network totals.*
+*Public build at 144 × 39. Screenshots use a temporary home directory and fictional chat titles, model usage and network totals.*
 
 ## Quick start
 
@@ -22,7 +22,7 @@ The launcher uses a dedicated `mozzi-os` tmux socket and the included `mozzi.con
 
 | Area | How to use it |
 | --- | --- |
-| Navigation | Switch workspaces, open file tools, toggle the theme, jump to a running tab or preview a saved transcript. |
+| Navigation | Switch projects, resume a recent local chat, open files or jump to a running tab. Click **Hide** to collapse the sidebar and **‹ Chats** to restore it. |
 | Main and Shell | Click **+** for another terminal in that group. Click a tab to switch back. Double-click a tab to rename it. |
 | Preview and Upload | Click the prompt, paste a local path and press Enter. Upload copies the file into `~/Uploads` and preserves existing files. Preview reads text files and supports PNG and JPEG when ImageMagick’s `convert` is installed. |
 | Bottom row | Use two independent local shells for logs, tests or other commands. |
@@ -30,17 +30,21 @@ The launcher uses a dedicated `mozzi-os` tmux socket and the included `mozzi.con
 
 Click **Files** to browse the current workspace. Click a folder to enter it, use **←** to go up, and press **s** to open a Shell tab there. Press **q** in a file tool to close it. When connected over SSH, paths refer to files on the Linux host.
 
-If Claude or Codex is installed on the host, its **Start** button opens the CLI in a new Main tab. Each CLI handles its own authentication. Mozzi OS itself needs no account.
+Click **CLAUDE +** or **CODEX +** to open an installed CLI in a new Main tab. Each CLI handles its own authentication. Mozzi OS itself needs no account.
 
-The layout adapts at creation. Navigation appears at 80 × 17, Overview at 105 × 21, and the full Home layout at 114 × 26. Narrower terminals prioritize shell space.
+Recent Chats reads your local Codex thread index and Claude history. Selecting a conversation resumes it in its project directory. Chat titles are visible on screen, so hide the sidebar before sharing your screen.
+
+The right column shows the latest local readings for each CLI across projects. The 5-hour and 7-day values show reported usage. Context shows the share of the model window used, estimated for Codex from the last reported turn. Codex data comes from local session logs. Claude requires a status-line integration that writes `~/.cache/claude-statusline.json`. A dash means the CLI has not reported that figure.
+
+Both sidebars appear at 64 × 12 or larger. Each project starts with fresh terminals and the Home sidebar widths, adjusted to fit. Tab strips stay one row high.
 
 ## Project workspaces
 
-Click **+ Workspace** to open a project in the focused pane’s directory. Projects have their own Main and Shell tabs. Press **Ctrl-b** then **,** to rename a project.
+Click **+ Project** to open a project in the focused pane’s directory. Projects have their own Main and Shell tabs. Press **Ctrl-b** then **,** to rename a project.
 
 ![Project in light mode with stacked tab groups and both sidebars](docs/project-light.png)
 
-Switch workspaces using the top bar or the left sidebar. Inactive tabs keep running in detached tmux sessions. The active tab’s **×** confirms before stopping that tab. The project’s **×** confirms before closing all its jobs, including parked tabs. Home stays at window 0.
+Switch projects using the top bar or the left sidebar. Inactive tabs keep running in detached tmux sessions. The active tab’s **×** confirms before stopping that tab. The project’s **×** confirms before closing all its jobs, including parked tabs. Home stays at window 0.
 
 ## Shortcuts
 
@@ -50,7 +54,8 @@ Press **F5** for a Main tab, **Shift+F5** for a Shell tab, or **F6** for the men
 
 | Menu key | Action |
 | --- | --- |
-| `h` / `n` | Home / new workspace |
+| `h` / `n` | Home / new project |
+| `c` | Show or hide recent chats |
 | `m` / `b` | Main tab / Shell tab |
 | `f` / `p` / `u` | File explorer / preview / upload |
 | `v` / `r` | Split below / to the right |

@@ -65,6 +65,8 @@ def check():
         event(x+2,y,end=True)
     wait(.7)
     assert tm('show-buffer')=='MozziSelection', tm('show-buffer')
+    drag(x+10,y-1,1,4)
+    assert int(tm('display','-pt','%0','#{pane_top}'))+1 == y, 'tab border moved'
     drag(x+width,y+5,4)
     assert int(tm('display','-pt','%0','#{pane_width}'))!=width, 'border did not resize'
     for kind in ('main_tabs','shell_tabs'):
@@ -79,6 +81,15 @@ def check():
     os.write(fd,b'Testing\r')
     wait()
     assert 'Testing' in tm('capture-pane','-pt',strip)
+    event(14,2)
+    event(14,2,end=True)
+    wait(.6)
+    assert 'nav' not in tm('list-panes','-F','#{@role}').split()
+    os.write(fd, b'\033[17~')
+    wait(.3)
+    os.write(fd, b'c')
+    wait(1)
+    assert 'nav' in tm('list-panes','-F','#{@role}').split()
     print('Mouse checks passed')
 
 
@@ -88,6 +99,8 @@ if __name__ == '__main__':
         os.environ.update(HOME=tmp,TMUX_TMPDIR=tmp,SHELL='/bin/bash',
                           TERM='xterm-256color',COLUMNS='120',LINES='29')
         os.environ.pop('TMUX',None)
+        os.environ.pop('CODEX_HOME', None)
+        os.environ.pop('CLAUDE_CONFIG_DIR', None)
         subprocess.run(['./mozzi','--detached'],check=True)
         pid,fd=pty.fork()
         if pid==0:

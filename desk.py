@@ -47,10 +47,16 @@ def layout(window, main, home):
     width, height = map(int, info(window, '#{window_width} #{window_height}').split())
     tm('set', '-wt', window, '@dashboard', '1')
     tag(main, 'main', 'Workspace')
-    if width >= 80 and height >= 17:
-        widget(main, 'hb', min(31, max(17, width//6)), 'nav', 'Navigation')
-    if width >= 105 and height >= 21:
-        widget(main, 'h', min(38, width//5), 'stats', 'Overview')
+    if width >= 64 and height >= 12:
+        sizes = {}
+        if not home:
+            for line in tm('list-panes', '-t', '=work:0', '-F', '#{@role} #{pane_width}').splitlines():
+                role, _, size = line.partition(' ')
+                sizes[role] = int(size)
+        left = sizes.get('nav') or int(info('=work:0', '#{@nav_width}') or 0) or min(31, width//6)
+        right = sizes.get('stats', min(38, width//5))
+        widget(main, 'hb', max(16, min(left, width//4)), 'nav', 'Recent chats')
+        widget(main, 'h', max(20, min(right, width//3)), 'stats', 'Usage')
     hosts = [(main, 'main')]
     if home and width >= 114 and height >= 26:
         lower = split(main, 'v', max(6, height//4), 'left', 'Terminal 1')
@@ -100,7 +106,7 @@ def tabs(window, role):
     return active, dict(sorted(items.items(), key=lambda pair: pair[1][0]))
 
 
-def tab_action(window, role, action, target='', directory=None):
+def tab_action(window, role, action, target='', directory=None, resume=None):
     if role not in ('main', 'shell') or not re.fullmatch(r'@\d+', window):
         return
     with locked():
@@ -115,6 +121,17 @@ def tab_action(window, role, action, target='', directory=None):
                 if not program:
                     return
                 command = ['env', '--', program]
+                if resume:
+                    from activity import ID
+                    if not ID.fullmatch(resume):
+                        return
+                    for p in items:
+                        if info(p, '#{@chat}') == resume and not items[p][2]:
+                            if p != current:
+                                tm('swap-pane', '-d', '-s', p, '-t', current)
+                            tm('select-pane', '-t', p)
+                            return
+                    command += ['resume' if action == 'codex' else '--resume', resume]
             size = info(current, '#{pane_width} #{pane_height}').split()
             create = (['new-session', '-s', group, '-x', size[0], '-y', size[1]]
                       if len(items) == 1 else ['new-window', '-t', group+':'])
@@ -123,6 +140,8 @@ def tab_action(window, role, action, target='', directory=None):
             number_tab(target, role, max(t[0] for t in items.values())+1)
             if command:
                 tm('set', '-pt', target, '@name', action.title())
+                if resume:
+                    tm('set', '-pt', target, '@chat', resume)
         elif action == 'close':
             if target != current or len(items) == 1:
                 return
@@ -152,7 +171,7 @@ def close_project(window, client, token=None):
         key = hashlib.sha256(str(sorted(members)).encode()).hexdigest()
         if token is None:
             tm('confirm-before', '-b', '-t', client, '-p',
-               'Close workspace and stop all jobs, including parked tabs? (y/n)',
+               'Close project and stop all jobs, including parked tabs? (y/n)',
                f'run-shell -b "\\"$MOZZI_LAUNCHER\\" close {window} #{{q:client_name}} {key}"')
         elif token == key:
             tm('kill-window', '-t', window)
@@ -179,4 +198,21 @@ def apply_settings():
         window, pane, role = row.split(' ', 2)
         if role in ('main_tabs', 'shell_tabs'):
             pin_strip(window, pane, role[:-5])
-    tm('set', '-t', '=work:', '@mozzi_defaults', '2')
+    tm('set', '-t', '=work:', '@mozzi_defaults', '3')
+
+
+def toggle_chats(window):
+    if not re.fullmatch(r'@\d+', window):
+        return
+    with locked():
+        roles = {}
+        for row in tm('list-panes', '-t', window, '-F', '#{pane_id} #{@role}').splitlines():
+            pane, role = row.split(' ',1)
+            roles[role] = pane
+        if 'nav' in roles:
+            tm('set', '-wt', window, '@hide_chats', '1')
+        elif 'main' in roles:
+            width = int(info(window, '#{window_width}'))
+            size = int(info(window, '#{@nav_width}') or min(31, width//6))
+            tm('set', '-wt', window, '@hide_chats', '0')
+            widget(roles['main'], 'hbf', min(max(16,size),width//3), 'nav', 'Recent chats')

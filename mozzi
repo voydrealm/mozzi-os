@@ -72,13 +72,14 @@ def install():
     inverse = '#{?' + dark + ',#10141c,#f5f7fa}'
     label = ' #{?#{==:#{window_index},0},⌂  Home,▤  #{=18:window_name}} '
     strip = ('#[align=left range=left bold fg=' + accent + ']  MOZZI OS ▾  #[norange default]'
+             '#{?#{@hide_chats},#[range=user|chats] ‹ Chats #[norange],}'
              '#[list=on]#[list=left-marker]‹#[list=right-marker]›#[list=on]'
              '#{W:#[range=window|#{window_index} fg=' + muted + ' bg=' + surface + ']'
              ' ' + label + ' #[norange default] ,'
              '#[range=window|#{window_index} list=focus bg=' + accent + ' fg=' + inverse + ' bold]'
              ' ' + label + ' #[norange]#{?#{==:#{window_index},0},,'
              '#[range=user|close#{window_id}] × #[norange]}#[default] }'
-             '#[nolist range=right bold fg=' + muted + '] + Workspace #[norange default]'
+             '#[nolist range=right bold fg=' + muted + '] + Project #[norange default]'
              '#[align=right]#{?#{>=:#{client_width},105},#{T:status-right},}')
     tm('set', '-t', HOME, 'status-format[0]', strip)
 
@@ -143,8 +144,9 @@ def launch(detached):
     tm('set-environment', '-g', 'MOZZI_LAUNCHER', str(ROOT))
     if info(HOME, '#{@dashboard}') != '1':
         starter(upgrade=True)
-    if info(HOME, '#{@mozzi_defaults}') != '2':
+    if info(HOME, '#{@mozzi_defaults}') != '3':
         apply_settings()
+        install()
     if not detached:
         os.execvp('tmux', SERVER + ['attach-session', '-t', '=work'])
 
@@ -155,6 +157,10 @@ if __name__ == '__main__':
         launch(bool(args))
     elif args == ['settings']:
         apply_settings()
+        install()
+    elif args[:1] == ['chats']:
+        from desk import toggle_chats
+        toggle_chats(args[1])
     elif args[:1] in (['clipboard'], ['image']):
         from clipboard import copy_text, paste_image
         if args[0] == 'clipboard':
